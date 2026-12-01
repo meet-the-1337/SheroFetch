@@ -2760,6 +2760,16 @@ def process_song(
     clean_track = sanitize_component(track, fallback="Track")
     ext = f".{preferred_format.lower()}"
     existing_file = find_existing_track_file(save_dir, canonical_artist, track)
+    # The person picked this exact upload (a pasted or chosen YouTube link): the copy already on
+    # disk is the one they rejected, so it goes instead of being kept.
+    if existing_file and os.environ.get("SHEROFETCH_REPLACE"):
+        print(f"[REPLACE] Removing '{existing_file.name}' to fetch the upload that was picked.")
+        for old in (existing_file, existing_file.with_suffix(".lrc"), existing_file.with_suffix(".jpg")):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        existing_file = None
 
     existing_tier, existing_rank = ("none", 0)
     should_attempt_upgrade = False

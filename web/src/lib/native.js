@@ -148,3 +148,37 @@ export async function writeJam(name, songs) {
   const { path } = await SheroSave.writeText({ path: `Playlists/${safeName(name, 'Jam')}.m3u8`, text: `${lines.join('\n')}\n` })
   return path
 }
+
+/* ---------- links shared to SheroFetch from other apps ---------- */
+
+/** Calls back with the text of every link shared to the app (Share > SheroFetch), including the
+ *  one that opened it. On the website, the installed web app's share target does the same. */
+export function onShare(cb) {
+  if (SheroSave) {
+    SheroSave.takeShared().then((r) => { if (r?.text) cb(r.text, r.subject) }).catch(() => {})
+    const h = SheroSave.addListener('share', (e) => cb(e.text, e.subject))
+    return () => h.then((x) => x.remove())
+  }
+  const p = new URLSearchParams(location.search)
+  const text = [p.get('url'), p.get('text')].filter(Boolean).join(' ')
+  if (text) {
+    history.replaceState(null, '', location.pathname + location.hash)
+    cb(text, p.get('title'))
+  }
+  return () => {}
+}
+
+/* ---------- "your song is ready", with the app closed ---------- */
+
+export const enableReadyNotes = (url, anon, key) => SheroSave?.setNotify({ url, anon, key }).catch(() => {})
+export const stopReadyNotes = () => SheroSave?.stopNotify().catch(() => {})
+export const markSeen = () => SheroSave?.markSeen().catch(() => {})
+
+/* ---------- deleting songs from the phone ---------- */
+
+export const removeFromPhone = (paths) => (SheroSave ? SheroSave.remove({ paths }) : Promise.resolve({ deleted: 0, kept: paths.length }))
+export function forgetSaved(ids) {
+  const all = readSaved()
+  ids.forEach((id) => delete all[id])
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(all)) } catch { /* storage off */ }
+}

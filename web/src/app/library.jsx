@@ -4,9 +4,9 @@
 // any other player; the small Check button is only for hearing that the right song came back.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, rpc } from '../lib/supabase.js'
-import { fileUrl, thumbUrl, machineName, fmtTime, loadLrc } from './data.js'
+import { fileUrl, thumbUrl, machineName, fmtTime, loadLrc, ytSearch, YT_LINK, cleanYt } from './data.js'
 import { usePlaylists, SavePicker } from './lists.jsx'
-import { isNative, apiUrl, saveToPhone, savedPath, localSrc, phoneIndex, audioName, localArt, openInPlayer, writeJam } from '../lib/native.js'
+import { isNative, apiUrl, saveToPhone, savedPath, localSrc, phoneIndex, phoneSongs, audioName, localArt, openInPlayer, writeJam, removeFromPhone, forgetSaved } from '../lib/native.js'
 
 // Album names the resolver or tagger uses when the real album is not known.
 export const PLACEHOLDER_ALBUMS = ['Unknown Album', 'SheroFetch', 'Official Studio Release', 'instrumental']
@@ -84,6 +84,7 @@ const CATS = [
   ['genres', 'Genres'],
   ['moods', 'Moods'],
   ['languages', 'Languages'],
+  ['storage', 'Storage'],
 ]
 const ONE = { playlists: 'playlist', artists: 'artist', albums: 'album', genres: 'genre', moods: 'mood', languages: 'language' }
 
@@ -169,7 +170,7 @@ export function useAutoSave(jobs, links) {
 
 /* ---------------------------------------------------------------- the library */
 
-export function Library({ jobs, state, links, onPlay, playing }) {
+export function Library({ jobs, state, links, onPlay, playing, profile }) {
   const [q, setQ] = useState('')
   const [cat, setCat] = useState(() => { try { return sessionStorage.getItem('sf-cat') || 'songs' } catch { return 'songs' } })
   const [open, setOpen] = useState(null)
@@ -250,8 +251,8 @@ export function Library({ jobs, state, links, onPlay, playing }) {
           </label>
           <nav className="lib__cats" aria-label="Browse by">
             {CATS.map(([id, label]) => {
-              const n = id === 'songs' ? found.length : group(id, found).filter((g) => g.name !== 'Not tagged yet').length
-              return <button key={id} type="button" aria-pressed={cat === id && !openGroup} aria-current={cat === id ? 'true' : undefined} onClick={() => pickCat(id)}>{label}<span>{n}</span></button>
+              const n = id === 'songs' ? found.length : id === 'storage' ? null : group(id, found).filter((g) => g.name !== 'Not tagged yet').length
+              return <button key={id} type="button" aria-pressed={cat === id && !openGroup} aria-current={cat === id ? 'true' : undefined} onClick={() => pickCat(id)}>{label}{n !== null && <span>{n}</span>}</button>
             })}
           </nav>
           {isNative && (
@@ -290,8 +291,11 @@ export function Library({ jobs, state, links, onPlay, playing }) {
               </div>
             </div>
           </div>
+        ) : cat === 'storage' ? (
+          <Storage songs={songs} onChange={() => bump((n) => n + 1)} setNote={setNote} />
         ) : cat !== 'songs' ? (
           <>
+            {cat === 'playlists' && <Follows jobs={jobs} />}
             {cat === 'playlists' && <Jams songs={songs} playlists={groups} makeJam={makeJam} done={(n) => setNote(n ? `Made ${n} ${n === 1 ? 'playlist' : 'playlists'} in Music/SheroFetch/Playlists. Poweramp lists them under Playlists.` : 'No playlists made: save some songs to the phone first.')} />}
             {groups.length ? (
               <div className="tiles">
@@ -315,7 +319,7 @@ export function Library({ jobs, state, links, onPlay, playing }) {
             {needle && !shown.length && <p className="muted">No song matches “{q.trim()}”.</p>}
             <ol className="rows rows--lib">
               {shown.map((s) => <SongRow key={s.j.id} s={s} q={needle} links={links} saving={saving[s.j.id]} playing={playing?.id === s.j.id}
-                onPlay={onPlay} onSave={() => saveOne(s.j, links)} />)}
+                onPlay={onPlay} onSave={() => saveOne(s.j, links)} onChanged={() => bump((n) => n + 1)} />)}
             </ol>
           </>
         )}
@@ -343,11 +347,14 @@ function Tile({ g, kind, q, links, onOpen }) {
   )
 }
 
-function SongRow({ s, q, links, saving, playing, onPlay, onSave }) {
+function SongRow({ s, q, links, saving, playing, onPlay, onSave, onChanged }) {
   const { j, r, local, tags } = s
   const remote = fileUrl(j, links)
   const src = local ? localSrc(local) : remote
   const busy = typeof saving === 'number'
+  const [panel, setPanel] = useState(null) // 'wrong' | 'send'
+  const more = useRef(null)
+  const openPanel = (p) => { setPanel(panel === p ? null : p); if (more.current) more.current.open = false }
   // Second line, as music apps write it: artist, then the genre and the file type.
   const extra = [tags?.genre, r.ext?.toUpperCase()].filter(Boolean).join(', ')
   return (
@@ -359,6 +366,7 @@ function SongRow({ s, q, links, saving, playing, onPlay, onSave }) {
       <div className="row__main">
         <b><Hl text={r.track} q={q} /></b>
         <span><Hl text={r.artist} q={q} />{extra && <em>, {extra}</em>}</span>
+        {j.shared_by && <span className="from">Sent by {j.shared_by}</span>}
         {busy && <progress max="100" value={Math.round(saving * 100)} aria-label={`Saving, ${Math.round(saving * 100)} percent`} />}
         {typeof saving === 'string' && <span role="alert" className="err">Could not save: {saving}</span>}
         {!src && <span className="muted small">The {machineName(j.worker_id)} holding it is asleep</span>}
@@ -368,15 +376,193 @@ function SongRow({ s, q, links, saving, playing, onPlay, onSave }) {
           ? <button className="pill pill--open" type="button" onClick={() => openInPlayer(local).catch(() => {})}>Open</button>
           : <button className="pill pill--save" type="button" disabled={!remote || busy} onClick={onSave}>{busy ? `${Math.round(saving * 100)}%` : 'Save'}</button>
         : <a className={`pill pill--save${src ? '' : ' is-off'}`} aria-disabled={!src} href={src ? fileUrl(j, links, 'file', true) : undefined}>Download</a>}
-      <details className="more">
+      <details className="more" ref={more}>
         <summary className="iconbtn" aria-label={`More for ${r.track}`}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg></summary>
         <div className="more__menu">
           <p className="more__info">{[r.album && !PLACEHOLDER_ALBUMS.includes(r.album) ? r.album : null, tags?.mood && cap(tags.mood), tags?.language, r.size_mb && `${r.size_mb} MB`].filter(Boolean).join(', ')}</p>
+          {!j.shared_by && <button type="button" onClick={() => openPanel('wrong')}>Wrong song?</button>}
+          <button type="button" onClick={() => openPanel('send')}>Send to a friend</button>
           {isNative && local && remote && <button type="button" onClick={onSave}>Save again</button>}
           <button type="button" onClick={() => rpc('forget_job', { p_job: j.id })}>Remove from this list</button>
         </div>
       </details>
+      {panel === 'wrong' && <WrongSong s={s} onClose={() => setPanel(null)} onChanged={onChanged} />}
+      {panel === 'send' && <SendSong j={j} onClose={() => setPanel(null)} />}
     </li>
+  )
+}
+
+/* ---------------------------------------------------------------- the wrong song came back */
+
+function WrongSong({ s, onClose, onChanged }) {
+  const { j, r, local } = s
+  const alts = (r.alternatives || []).slice(0, 4)
+  const [link, setLink] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function use(url) {
+    setBusy(true)
+    setMsg('')
+    try {
+      await rpc('refetch_job', { p_job: j.id, p_url: url })
+      // The wrong copy on this phone goes, so Poweramp does not keep playing it.
+      if (local) await removeFromPhone([local]).catch(() => {})
+      forgetSaved([j.id])
+      onChanged()
+      setMsg('Fetching that upload instead. It replaces the wrong song when it is ready.')
+    } catch (e) { setMsg(String(e?.message || e)) } finally { setBusy(false) }
+  }
+  return (
+    <div className="rowpanel">
+      <p><b>Not the right song?</b> Pick the right upload and Shero fetches it again in its place{local ? ', and deletes the wrong copy from this phone' : ''}.</p>
+      {alts.length > 0 && (
+        <ul className="picks">
+          {alts.map((c) => (
+            <li key={c.url}>
+              <a href={c.url} target="_blank" rel="noreferrer">{c.title}</a>
+              <span>{[c.channel, c.duration ? fmtTime(c.duration) : null].filter(Boolean).join(', ')}</span>
+              <button className="btn btn--quiet" type="button" disabled={busy} onClick={() => use(c.url)}>Use this</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="rowpanel__paste" onSubmit={(e) => { e.preventDefault(); const u = cleanYt(link.trim()); if (!YT_LINK.test(u)) { setMsg('Paste a YouTube video link, like youtube.com/watch?v=…'); return } use(u) }}>
+        <input className="field field--small" inputMode="url" autoComplete="off" spellCheck="false" placeholder="Or paste the right YouTube link" aria-label="YouTube link of the right song" value={link} onChange={(e) => setLink(e.target.value)} />
+        <button className="btn btn--quiet" type="submit" disabled={busy || !link.trim()}>Fetch this</button>
+      </form>
+      <div className="rowpanel__acts">
+        <a className="btn btn--ghost" href={ytSearch({ artist: r.artist, title: r.track })} target="_blank" rel="noreferrer">Search YouTube</a>
+        <button className="btn btn--ghost" type="button" onClick={onClose}>Close</button>
+      </div>
+      <p className="help" aria-live="polite">{msg}</p>
+    </div>
+  )
+}
+
+/* ---------------------------------------------------------------- send a song to a friend */
+
+let membersCache = null
+function SendSong({ j, onClose }) {
+  const [names, setNames] = useState(membersCache)
+  const [to, setTo] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (membersCache) return
+    rpc('member_names').then((n) => { membersCache = n || []; setNames(membersCache) }).catch(() => setNames([]))
+  }, [])
+  async function send(e) {
+    e.preventDefault()
+    if (!to) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const who = await rpc('share_job', { p_job: j.id, p_username: to })
+      setMsg(`Sent. It is in ${who}’s library now, nothing to download again.`)
+    } catch (err) { setMsg(String(err?.message || err)) } finally { setBusy(false) }
+  }
+  return (
+    <form className="rowpanel" onSubmit={send}>
+      <p><b>Send “{j.result?.track || j.title}” to a friend.</b> It appears in their library at once.</p>
+      {names === null ? <p className="muted small">Loading members…</p>
+        : names.length === 0 ? <p className="muted small">No other members yet. Invite a friend from the Control Room first.</p>
+        : (
+          <div className="rowpanel__paste">
+            <select className="field field--small" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Friend">
+              <option value="">Choose a friend</option>
+              {names.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            <button className="btn btn--primary" type="submit" disabled={busy || !to}>Send</button>
+          </div>
+        )}
+      <div className="rowpanel__acts"><button className="btn btn--ghost" type="button" onClick={onClose}>Close</button></div>
+      <p className="help" aria-live="polite">{msg}</p>
+    </form>
+  )
+}
+
+/* ---------------------------------------------------------------- followed playlists */
+
+function Follows({ jobs }) {
+  const [rows, setRows] = useState(null)
+  const load = () => supabase.from('playlist_follows').select('id, url, name, last_queued_at, created_at').order('created_at').then(({ data }) => setRows(data || []))
+  useEffect(() => { load() }, [])
+  if (!rows?.length) return null
+  // A followed playlist's name comes from the last time it was fetched.
+  const nameOf = (f) => f.name || jobs.find((j) => j.kind === 'playlist' && (j.follow_id === f.id || j.url === f.url) && j.result?.name)?.result?.name || f.url.replace(/^https:\/\/(www\.|open\.)?/, '').slice(0, 48)
+  return (
+    <div className="follows">
+      <h2>Followed playlists</h2>
+      <p className="muted small">Every week Shero fetches the songs added to these since. Songs you already have are skipped.</p>
+      <ul>
+        {rows.map((f) => {
+          const next = new Date(new Date(f.last_queued_at).getTime() + 7 * 864e5)
+          return (
+            <li key={f.id}>
+              <div><b>{nameOf(f)}</b><span className="muted small">Next check {next.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</span></div>
+              <button className="btn btn--ghost" type="button" onClick={async () => { await supabase.from('playlist_follows').delete().eq('id', f.id); load() }}>Unfollow</button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+/* ---------------------------------------------------------------- storage */
+
+const mb = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${Math.round(n)} MB`)
+
+function Storage({ songs, onChange, setNote }) {
+  const [bytes, setBytes] = useState(null) // phone path -> bytes
+  const [busy, setBusy] = useState(null)
+  useEffect(() => { if (isNative) phoneSongs().then((list) => setBytes(new Map(list.map((x) => [x.path, x.bytes])))).catch(() => setBytes(new Map())) }, [busy])
+  const groups = group('playlists', songs)
+  const phoneMb = (list) => list.reduce((a, s) => a + (s.local && bytes?.get(s.local) ? bytes.get(s.local) / 1048576 : 0), 0)
+  const total = songs.reduce((a, s) => a + (s.r.size_mb || 0), 0)
+  const onPhone = songs.filter((s) => s.local)
+  async function deleteFromPhone(g) {
+    const list = g.list.filter((s) => s.local)
+    if (!confirm(`Delete ${list.length} ${list.length === 1 ? 'song' : 'songs'} of “${g.name}” from this phone? They stay in your library and can be saved again. This cannot be undone on the phone.`)) return
+    setBusy(g.name)
+    try {
+      const r = await removeFromPhone(list.map((s) => s.local))
+      forgetSaved(list.map((s) => s.j.id))
+      setNote(r.kept ? `Deleted ${r.deleted}. ${r.kept} could not be deleted (another app saved them); delete those in your file manager.` : `Deleted ${r.deleted} ${r.deleted === 1 ? 'song' : 'songs'} from this phone.`)
+      onChange()
+    } finally { setBusy(null) }
+  }
+  async function removeFromList(g) {
+    if (!confirm(`Remove all ${g.list.length} songs of “${g.name}” from your library list? Files already saved on your devices stay.`)) return
+    setBusy(g.name)
+    try { for (const s of g.list) await rpc('forget_job', { p_job: s.j.id }) } finally { setBusy(null) }
+  }
+  return (
+    <div className="storage">
+      <div className="storage__sum">
+        <div><b>{mb(total)}</b><span>fetched, {songs.length} songs</span></div>
+        {isNative && <div><b>{bytes ? mb(phoneMb(songs)) : '…'}</b><span>on this phone, {onPhone.length} songs</span></div>}
+      </div>
+      <ul className="storage__list">
+        {groups.map((g) => {
+          const size = g.list.reduce((a, s) => a + (s.r.size_mb || 0), 0)
+          const here = g.list.filter((s) => s.local).length
+          return (
+            <li key={g.name}>
+              <div className="storage__name">
+                <b>{g.name}</b>
+                <span className="muted small">{g.list.length} {g.list.length === 1 ? 'song' : 'songs'}, {mb(size)}{isNative ? `, ${here} on this phone${bytes && here ? ` (${mb(phoneMb(g.list))})` : ''}` : ''}</span>
+                <span className="storage__bar" aria-hidden="true"><i style={{ width: `${Math.max(2, Math.round((size / (total || 1)) * 100))}%` }} /></span>
+              </div>
+              <div className="storage__acts">
+                {isNative && here > 0 && <button className="btn" type="button" disabled={busy === g.name} onClick={() => deleteFromPhone(g)}>Delete from phone</button>}
+                <button className="btn btn--ghost" type="button" disabled={busy === g.name} onClick={() => removeFromList(g)}>Remove from list</button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 

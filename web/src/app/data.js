@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { supabase, rpc } from '../lib/supabase.js'
 
 const PROFILE_KEY = 'sf-profile'
-const JOB_COLUMNS = 'id, user_id, kind, parent_id, query, artist, title, album, duration, url, format, target, status, stage, progress, worker_id, attempts, error, result, created_at, started_at, finished_at, updated_at'
+const JOB_COLUMNS = 'id, user_id, kind, parent_id, query, artist, title, album, duration, url, format, target, status, stage, progress, worker_id, attempts, error, result, created_at, started_at, finished_at, updated_at, follow_id, shared_by'
 
 /** The lyrics of one song, or null. Rows from Realtime may already carry them. */
 export async function loadLrc(job) {

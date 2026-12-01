@@ -675,6 +675,8 @@ async def run_job(job: dict) -> None:
         "ext": path.suffix.lstrip("."), "source": source, "lossless_source": "soulseek" in source.lower() and path.suffix.lower() == ".flac",
         "file": link("f", jid), "cover": link("c", jid) if cover.exists() else None, "name": name,
         "saved_to": "library" if owner else "cache",
+        # other uploads that matched, for "Wrong song? Pick another" (not the one that was used)
+        "alternatives": [c for c in (result.get("candidates") or []) if c.get("url") not in (job.get("url"), result.get("picked_url"))][:4],
     }
     await finish(jid, True, payload, lrc, None)
     if not owner:
@@ -889,6 +891,7 @@ def wake_up() -> None:
 async def heartbeat() -> None:
     last_sample = 0.0
     last_requeue = 0.0
+    last_follow = time.time() - 3300  # first check a few minutes after start
     tunnel_fail = 0
     while not STOP.is_set():
         try:
@@ -947,6 +950,14 @@ async def heartbeat() -> None:
             await SUPA.rpc("worker_heartbeat", p_id=WORKER_ID, p_name=WORKER_NAME, p_kind=WORKER_KIND,
                            p_public_url=url if tunnel_ok and tunnel_wanted() else None, p_version=VERSION, p_capacity=settings()["capacity"],
                            p_accepting=accepting(), p_stats=stats, p_sample=sample)
+            if time.time() - last_follow > 3600:
+                last_follow = time.time()
+                try:
+                    n = await SUPA.rpc("queue_due_follows", p_id=WORKER_ID)
+                    if n:
+                        log(f"queued {n} followed playlist(s) for their weekly check")
+                except Exception as e:  # noqa: BLE001
+                    log("followed playlists check failed:", e)
             if time.time() - last_requeue > 60:
                 last_requeue = time.time()
                 n = await SUPA.rpc("worker_requeue_stale")

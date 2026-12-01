@@ -24,6 +24,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Share a song or playlist link from YouTube, Spotify, Instagram... to SheroFetch. -->
+            <intent-filter android:label="Fetch with SheroFetch">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
 
         </activity>
 
@@ -54,4 +60,6 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- "Your song is ready" notifications, checked in the background even when the app is closed. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

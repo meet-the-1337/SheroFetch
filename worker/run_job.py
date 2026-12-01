@@ -12,6 +12,7 @@ job still runs, so a P2P rip can be found; only the YouTube tiers then have noth
 Prints the pipeline's own log lines, then one final line: @@RESULT <json>.
 """
 import argparse
+import os
 import json
 import math
 import re
@@ -153,8 +154,9 @@ def main() -> None:
             print("[PICK] No trustworthy YouTube upload. Asking Soulseek anyway...", flush=True)
 
     def done(res: dict) -> None:
-        if res.get("status") != "success":
-            res = {**res, "candidates": candidates}
+        # Kept on success too: if the song that came back is the wrong one, the person can pick
+        # one of the other uploads Shero found.
+        res = {**res, "candidates": candidates, "picked_url": url}
         print("@@RESULT " + json.dumps(res, default=str), flush=True)
 
     def run(force_no_p2p: bool):
@@ -166,6 +168,8 @@ def main() -> None:
 
     from path_manager import cleanup_failed_track
 
+    if chosen:
+        os.environ["SHEROFETCH_REPLACE"] = "1"
     res = run(chosen) or {}
     path = (res or {}).get("file_path") or (res or {}).get("final_file_path")
     if res.get("status") == "success" and a.duration and path:

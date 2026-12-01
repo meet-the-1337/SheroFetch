@@ -600,7 +600,9 @@ def extract_generic_ytdlp(url: str):
                 uploader = data.get("artist") or data.get("uploader") or data.get("channel") or ""
                 vid = data.get("id") or ""
                 code = generate_song_code("YT", vid, uploader, t)
-                direct_url = f"https://www.youtube.com/watch?v={vid}" if vid else url
+                # Only YouTube ids make a YouTube link; a SoundCloud or Instagram song keeps its own page.
+                is_yt = (data.get("extractor_key") or data.get("extractor") or "").lower().startswith("youtube")
+                direct_url = f"https://www.youtube.com/watch?v={vid}" if vid and is_yt else (data.get("webpage_url") or url)
                 dur = float(data.get("duration") or 0.0)
 
                 track = clean_track_entry(

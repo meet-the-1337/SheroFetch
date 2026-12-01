@@ -1,15 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, rpc, emailFor, explainAuthError } from '../lib/supabase.js'
-import { hasBackend, FORMATS, savedFormat, saveFormat, PLAYLIST_RE } from '../lib/config.js'
+import { hasBackend, FORMATS, savedFormat, saveFormat, SUPABASE_URL, SUPABASE_KEY } from '../lib/config.js'
 import { crayonize } from '../lib/covers.js'
 import { useSession, useJobs, useMachineLinks, useOnline, fileUrl, thumbUrl, machineName, fmtTime, parseLrc, loadLrc, explainFailure } from './data.js'
 import { usePlaylists, PlaylistCard, FailHelp } from './lists.jsx'
 import { Library, Cover, useAutoSave, PLACEHOLDER_ALBUMS } from './library.jsx'
 import { Devices, DeviceChoice, deviceChoiceMade, useMyDevices } from './devices.jsx'
 import { THEMES, getTheme, setTheme } from '../lib/theme.js'
-import { isNative, apiUrl, siteUrl, localSrc, phoneSongs, readLocalText, outbox, setOutbox, addToOutbox, mirrorMedia } from '../lib/native.js'
+import { isNative, apiUrl, siteUrl, localSrc, phoneSongs, readLocalText, outbox, setOutbox, addToOutbox, mirrorMedia, onShare, enableReadyNotes, stopReadyNotes, markSeen } from '../lib/native.js'
+import { Guide, Help, welcomed } from './guide.jsx'
 
 const TABS = [['fetch', 'Fetch'], ['queue', 'Queue'], ['library', 'Library'], ['devices', 'Devices']]
+
+// Links: anything starting with http is fetched as a link. Playlists and albums fetch every song
+// in them; a single song (YouTube, Spotify track, Instagram reel...) is one song.
+const ANY_LINK = /^https?:\/\/\S+$/i
+const LIST_LINK = /spotify\.com\/(intl-[a-z]+\/)?(playlist|album)\/|youtube\.com\/playlist|music\.apple\.com\/.+\/(playlist|album)\/|jiosaavn\.com\/(featured|album|s\/playlist)\//i
+export const linkKind = (u) => (LIST_LINK.test(u) && !/[?&](v|i)=/.test(u) ? 'playlist' : /youtube\.com\/watch.*[?&]list=/.test(u) && !/[?&]v=/.test(u) ? 'playlist' : 'track')
+const firstLink = (text) => (String(text || '').match(/https?:\/\/\S+/) || [''])[0].replace(/[).,]+$/, '')
+// Only "(From ...)" and "(feat. ...)" are dropped: a remix, live or lofi version is a different song.
+const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[([]\s*(from|feat\.?|ft\.?|featuring)\b[^)\]]*[)\]]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+export const songKey = (artist, title) => `${norm(String(artist || '').split(/,|&| feat/i)[0])}|${norm(title)}`
 
 export function App() {
   const online = useOnline()
@@ -45,7 +56,7 @@ function LookSwitch() {
 }
 
 function SignOut() {
-  return <button className="btn btn--quiet" type="button" onClick={() => supabase.auth.signOut()}>Sign out</button>
+  return <button className="btn btn--quiet" type="button" onClick={() => { stopReadyNotes(); supabase.auth.signOut() }}>Sign out</button>
 }
 
 /* ------------------------------------------------------------------ sign in and join */
@@ -118,6 +129,8 @@ function Shell({ profile }) {
   const { jobs, state } = useJobs(profile.id)
   const links = useMachineLinks()
   const [playing, setPlaying] = useState(null)
+  const [incoming, setIncoming] = useState(null)
+  const [sheet, setSheet] = useState(() => (welcomed() ? null : 'guide'))
   useAutoSave(jobs, links)
   // Each tab is a history step, so the phone's back button returns to the previous tab before
   // it leaves the app.
@@ -126,6 +139,18 @@ function Shell({ profile }) {
     const back = () => { const h = location.hash.slice(1); setTab(['queue', 'library', 'devices'].includes(h) ? h : 'fetch'); scrollTo({ top: 0 }) }
     addEventListener('popstate', back)
     return () => removeEventListener('popstate', back)
+  }, [])
+  // A link shared to SheroFetch from another app opens the Fetch tab with it, ready to fetch.
+  useEffect(() => onShare((text) => {
+    const link = firstLink(text)
+    setIncoming({ text: link || String(text).trim(), shared: true, at: Date.now() })
+    setSheet(null)
+    setTab('fetch')
+  }), [])
+  // "Your song is ready" with the app closed: the background check needs this person's notify key.
+  useEffect(() => {
+    if (!isNative) return
+    rpc('my_notify_key').then((k) => { if (k) enableReadyNotes(SUPABASE_URL, SUPABASE_KEY, k) }).catch(() => {})
   }, [])
   const running = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length
   const [held, setHeld] = useState(() => outbox().length)
@@ -138,8 +163,15 @@ function Shell({ profile }) {
       for (const j of jobs) {
         if (j.kind === 'track' && j.status === 'done' && seen.current.get(j.id) && seen.current.get(j.id) !== 'done') {
           const id = `${j.id}-${Date.now()}`
-          setToasts((t) => [...t.slice(-2), { id, text: `Mil gaya! ${j.result?.track || j.title || ''}` }])
+          const name = j.result?.track || j.title || ''
+          setToasts((t) => [...t.slice(-2), { id, text: `Mil gaya! ${name}` }])
           setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3600)
+          // Seen only when on screen; in the background the notification still tells the person.
+          if (isNative && document.visibilityState === 'visible') markSeen()
+          // On the website, a notification when the tab is in the background (if allowed).
+          else if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try { new Notification('Mil gaya!', { body: `${name}${j.result?.artist ? `, ${j.result.artist}` : ''} is ready.`, icon: '/icons/icon-192.png', tag: j.id }) } catch { /* not allowed here */ }
+          }
         }
       }
     }
@@ -178,6 +210,7 @@ function Shell({ profile }) {
           ))}
         </nav>
         <div className="who">
+          <button className="helpbtn" type="button" aria-label="Help" title="Help" onClick={() => setSheet('help')}>?</button>
           <LookSwitch />
           {profile.role === 'owner' && <a className="link" href={siteUrl('/control')}>Control Room</a>}
           <span className="muted">{profile.username}</span>
@@ -185,12 +218,14 @@ function Shell({ profile }) {
         </div>
       </header>
       <main key={tab} className={`view view--${tab}`}>
-        {tab === 'fetch' && <Fetch profile={profile} onQueued={() => go('queue')} onSetup={() => go('devices')} />}
+        {tab === 'fetch' && <Fetch profile={profile} jobs={jobs} incoming={incoming} onQueued={() => go('queue')} onSetup={() => go('devices')} />}
         {tab === 'devices' && <Devices />}
         {tab === 'queue' && <Queue jobs={jobs} state={state} held={held} />}
-        {tab === 'library' && <Library jobs={jobs} state={state} links={links} onPlay={setPlaying} playing={playing} />}
+        {tab === 'library' && <Library jobs={jobs} state={state} links={links} onPlay={setPlaying} playing={playing} profile={profile} />}
       </main>
       {playing && <Player job={playing} links={links} onClose={() => setPlaying(null)} />}
+      {sheet === 'guide' && <Guide onClose={() => setSheet(null)} onTry={(text) => { setIncoming({ text, at: Date.now() }); go('fetch') }} />}
+      {sheet === 'help' && <Help onClose={() => setSheet(null)} onGuide={() => setSheet('guide')} onSignOut={() => { stopReadyNotes(); supabase.auth.signOut() }} />}
       <div className="toasts" aria-live="polite">{toasts.map((t) => <p key={t.id} className="toast">{t.text}</p>)}</div>
     </div>
   )
@@ -198,7 +233,7 @@ function Shell({ profile }) {
 
 /* ------------------------------------------------------------------ fetch */
 
-function Fetch({ profile, onQueued, onSetup }) {
+function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
   const devices = useMyDevices()
   const [asked, setAsked] = useState(deviceChoiceMade)
   const mineOnline = devices?.some((d) => d.online)
@@ -213,13 +248,30 @@ function Fetch({ profile, onQueued, onSetup }) {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const seq = useRef(0)
-  const isLink = PLAYLIST_RE.test(q.trim())
+  const isLink = ANY_LINK.test(q.trim())
+  const isList = isLink && linkKind(q.trim()) === 'playlist'
+  const [follow, setFollow] = useState(false)
+  const [shared, setShared] = useState(false)
+  // Songs already in the library (or on their way), so search results can say so.
+  const have = useMemo(() => {
+    const m = new Map()
+    for (const j of jobs || []) {
+      if (j.kind !== 'track' || !['done', 'queued', 'running'].includes(j.status)) continue
+      m.set(songKey(j.result?.artist || j.artist, j.result?.track || j.title), j.status)
+    }
+    return m
+  }, [jobs])
+  useEffect(() => {
+    if (!incoming) return
+    setQ(incoming.text)
+    setShared(Boolean(incoming.shared))
+  }, [incoming?.at]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function queue(payload) {
     setBusy(true)
     setMsg('')
     const row = { query: payload.query, artist: payload.artist || null, title: payload.title || null, album: payload.album || null, duration: payload.duration || null,
-      url: payload.url || null, kind: payload.url && !/\/track\/|watch\?v=|youtu\.be\//.test(payload.url) ? 'playlist' : 'track',
+      url: payload.url || null, kind: payload.url ? linkKind(payload.url) : 'track',
       format: payload.format || format, target: sendTo }
     if (row.url && row.kind === 'track') row.query = row.url
     const { error } = await supabase.from('jobs').insert(row)
@@ -233,6 +285,12 @@ function Fetch({ profile, onQueued, onSetup }) {
       setMsg(/row-level security/i.test(error.message) ? 'You have hit today’s limit of songs. More tomorrow.' : error.message)
       return false
     }
+    if (row.kind === 'playlist' && follow) {
+      rpc('follow_playlist', { p_url: row.url, p_name: null, p_format: row.format, p_target: row.target }).catch(() => {})
+    }
+    // On the website, ask once (on this tap) whether to say when songs are ready.
+    if (!isNative && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {})
+    setShared(false)
     onQueued()
     return true
   }
@@ -267,21 +325,41 @@ function Fetch({ profile, onQueued, onSetup }) {
     <section className="fetchview" aria-labelledby="fetch-title">
       <h1 id="fetch-title">What should Shero fetch?</h1>
       {!asked && profile.role !== 'owner' && devices?.length === 0 && <DeviceChoice onSetup={onSetup} onDone={() => setAsked(true)} />}
+      {shared && isLink && (
+        <div className="sharedcard" role="status">
+          <p><b>{isList ? 'A playlist was shared to SheroFetch' : 'A song was shared to SheroFetch'}</b></p>
+          <p className="muted small sharedcard__link">{q.trim()}</p>
+          <div className="sharedcard__acts">
+            <button className="btn btn--primary" type="button" disabled={busy} onClick={() => queue({ query: q.trim(), url: q.trim() })}>{isList ? 'Fetch every song' : 'Fetch it'}</button>
+            <button className="btn btn--ghost" type="button" onClick={() => { setShared(false); setQ('') }}>Not now</button>
+          </div>
+        </div>
+      )}
       <form className="searchrow" role="search" onSubmit={(e) => { e.preventDefault(); if (isLink) queue({ query: q.trim(), url: q.trim() }); else if (results[0]) queue({ query: `${results[0].artist} - ${results[0].title}`, ...results[0] }) }}>
         <label className="visually-hidden" htmlFor="appq">Song, artist or playlist link</label>
         <input id="appq" className="field" type="search" autoComplete="off" spellCheck="false" placeholder="Song, artist, or a Spotify or YouTube link" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button className="btn btn--primary" type="submit" disabled={busy || (!isLink && !results.length)}>{isLink ? 'Fetch every song' : 'Shero, gaana le aa!'}</button>
+        <button className="btn btn--primary" type="submit" disabled={busy || (!isLink && !results.length)}>{isList ? 'Fetch every song' : isLink ? 'Fetch this link' : 'Shero, gaana le aa!'}</button>
       </form>
+      {isList && (
+        <label className="followbox">
+          <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+          <span>Follow this playlist: every week, fetch the songs added to it since</span>
+        </label>
+      )}
       {results.length > 0 && (
         <ul className="hits">
-          {results.map((r) => (
-            <li key={`${r.artist}|${r.title}`}>
-              <img src={covers[r.art] || ''} alt="" width="56" height="56" />
-              <div><b>{r.title}</b><span>{r.artist}{r.album ? `, ${r.album}` : ''}</span></div>
-              <time>{fmtTime(r.duration)}</time>
-              <button className="btn btn--quiet" type="button" disabled={busy} onClick={() => queue({ query: `${r.artist} - ${r.title}`, ...r })}>Fetch</button>
-            </li>
-          ))}
+          {results.map((r) => {
+            const got = have.get(songKey(r.artist, r.title))
+            return (
+              <li key={`${r.artist}|${r.title}`} className={got ? 'is-had' : ''}>
+                <img src={covers[r.art] || ''} alt="" width="56" height="56" />
+                <div><b>{r.title}</b><span>{r.artist}{r.album ? `, ${r.album}` : ''}</span>{got && <em className="had">{got === 'done' ? 'Already in your library' : 'Already in your queue'}</em>}</div>
+                <time>{fmtTime(r.duration)}</time>
+                <button className="btn btn--quiet" type="button" disabled={busy}
+                  onClick={() => { if (!got || confirm(got === 'done' ? `“${r.title}” is already in your library. Fetch it again?` : `“${r.title}” is already in your queue. Fetch another copy?`)) queue({ query: `${r.artist} - ${r.title}`, ...r }) }}>{got ? 'Again' : 'Fetch'}</button>
+              </li>
+            )
+          })}
         </ul>
       )}
       <div className="options">
@@ -301,7 +379,7 @@ function Fetch({ profile, onQueued, onSetup }) {
         )}
         {!hasDevice && devices && profile.role !== 'owner' && <button className="link" type="button" onClick={onSetup}>Fetch on my own device instead</button>}
       </div>
-      <p className="help" aria-live="polite">{sendTo === 'mine' && !mineOnline ? 'Your device is offline. Songs wait in the queue until it is back.' : isLink ? (sendTo === 'mine' ? 'A link. Your device will fetch every song in it.' : 'A link. Shero fetches as many songs as today’s limit allows; the rest wait for tomorrow.') : msg || FORMATS[format].note}</p>
+      <p className="help" aria-live="polite">{sendTo === 'mine' && !mineOnline ? 'Your device is offline. Songs wait in the queue until it is back.' : isList ? (sendTo === 'mine' ? 'A playlist. Your device will fetch every song in it.' : 'A playlist. Shero fetches as many songs as today’s limit allows; the rest wait for tomorrow.') : isLink ? 'A link to one song.' : msg || FORMATS[format].note}</p>
     </section>
   )
 }
@@ -439,7 +517,7 @@ function Offline({ profile, signedIn, onBack }) {
     if (!term || !signedIn) return
     const [artist, ...rest] = term.split(' - ')
     addToOutbox({ query: term, artist: rest.length ? artist.trim() : null, title: rest.length ? rest.join(' - ').trim() : null, album: null, duration: null,
-      url: PLAYLIST_RE.test(term) ? term : null, kind: PLAYLIST_RE.test(term) ? 'playlist' : 'track', format: savedFormat(), target: 'any' })
+      url: ANY_LINK.test(term) ? term : null, kind: ANY_LINK.test(term) ? linkKind(term) : 'track', format: savedFormat(), target: 'any' })
     setHeld(outbox().length)
     setQ('')
     setMsg('Saved. Shero asks for it the moment the phone is back online.')

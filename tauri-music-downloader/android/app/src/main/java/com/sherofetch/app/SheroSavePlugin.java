@@ -51,6 +51,106 @@ public class SheroSavePlugin extends Plugin {
         current.notifyListeners("media", e);
     }
 
+    /* ---------------------------------------------------------------- links shared to the app */
+
+    private static String pendingShare, pendingSubject;
+
+    /** Called by MainActivity when a link is shared to SheroFetch from another app. */
+    static void shared(String text, String subject) {
+        pendingShare = text;
+        pendingSubject = subject;
+        if (current != null) {
+            JSObject e = new JSObject();
+            e.put("text", text);
+            e.put("subject", subject);
+            current.notifyListeners("share", e);
+        }
+    }
+
+    /** The link shared while the page was not listening yet (the app was opened by the share). */
+    @PluginMethod
+    public void takeShared(PluginCall call) {
+        JSObject r = new JSObject();
+        if (pendingShare != null) { r.put("text", pendingShare); r.put("subject", pendingSubject); }
+        pendingShare = null;
+        pendingSubject = null;
+        call.resolve(r);
+    }
+
+    /* ---------------------------------------------------------------- "your song is ready" */
+
+    /** Turn on the background check: the server address, its public key and this person's notify key. */
+    @PluginMethod
+    public void setNotify(PluginCall call) {
+        String url = call.getString("url"), anon = call.getString("anon"), key = call.getString("key");
+        if (url == null || anon == null || key == null || !url.startsWith("https://")) { call.reject("Missing settings"); return; }
+        android.content.SharedPreferences p = ReadyWorker.prefs(getContext());
+        boolean same = key.equals(p.getString("key", null));
+        android.content.SharedPreferences.Editor e = p.edit().putString("url", url).putString("anon", anon).putString("key", key);
+        if (!same) e.putLong("checked", System.currentTimeMillis());
+        e.apply();
+        ReadyWorker.schedule(getContext());
+        if (android.os.Build.VERSION.SDK_INT >= 33 && getActivity() != null
+            && getContext().checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            && !p.getBoolean("asked", false)) {
+            p.edit().putBoolean("asked", true).apply();
+            getActivity().requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 9);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopNotify(PluginCall call) {
+        ReadyWorker.cancel(getContext());
+        ReadyWorker.prefs(getContext()).edit().clear().apply();
+        call.resolve();
+    }
+
+    /** The page saw songs finish while open, so the background check does not announce them again. */
+    @PluginMethod
+    public void markSeen(PluginCall call) {
+        // Only while the app is really on screen; the web view keeps running (and calling this)
+        // for a while after the person leaves, and then the notification must still come.
+        if (getActivity() != null && getActivity().getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            ReadyWorker.prefs(getContext()).edit().putLong("seen", System.currentTimeMillis()).apply();
+        }
+        call.resolve();
+    }
+
+    /* ---------------------------------------------------------------- deleting songs */
+
+    /** Deletes songs (and their .lrc) from Music/SheroFetch. Files another app made may be refused. */
+    @PluginMethod
+    public void remove(PluginCall call) {
+        com.getcapacitor.JSArray paths = call.getArray("paths");
+        int gone = 0, kept = 0;
+        try {
+            File root = root().getCanonicalFile();
+            for (int i = 0; paths != null && i < paths.length(); i++) {
+                File f = new File(paths.getString(i)).getCanonicalFile();
+                if (!f.getPath().startsWith(root.getPath() + File.separator) || !isAudio(f.getName())) { kept++; continue; }
+                if (f.exists() && f.delete()) {
+                    gone++;
+                    new File(f.getPath().replaceAll("\\.[^.]+$", ".lrc")).delete();
+                    scan(f);
+                    File dir = f.getParentFile();
+                    // leave no empty album or artist folders behind
+                    for (int up = 0; up < 2 && dir != null && !dir.equals(root); up++, dir = dir.getParentFile()) {
+                        String[] left = dir.list();
+                        if (left != null && left.length == 0) dir.delete(); else break;
+                    }
+                } else kept++;
+            }
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? "Could not delete" : e.getMessage());
+            return;
+        }
+        JSObject r = new JSObject();
+        r.put("deleted", gone);
+        r.put("kept", kept);
+        call.resolve(r);
+    }
+
     /* ---------------------------------------------------------------- lock-screen player */
 
     /** A new song in the player: title, artist, duration (s) and art (an https link or a song file). */
