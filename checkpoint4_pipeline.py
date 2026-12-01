@@ -188,9 +188,11 @@ def get_subprocess_kwargs() -> Dict[str, Any]:
 
 def get_ytdlp_cmd() -> List[str]:
     """Resolve yt-dlp executable or fallback to python -m yt_dlp."""
+    # A download cap set on the machine (Shero Server app); yt-dlp applies it to every download.
+    cap = ["--limit-rate", os.environ["SHEROFETCH_LIMIT_RATE"]] if os.environ.get("SHEROFETCH_LIMIT_RATE") else []
     if shutil.which("yt-dlp"):
-        return ["yt-dlp"]
-    return [sys.executable, "-m", "yt_dlp"]
+        return ["yt-dlp", *cap]
+    return [sys.executable, "-m", "yt_dlp", *cap]
 
 
 def get_ffmpeg_path() -> Optional[str]:
@@ -381,6 +383,9 @@ def run_sockseek_query(
 ) -> Optional[Path]:
     """Execute sockseek download for a single query with robust P2P timeout, format preference, and multi-identity support."""
     # Fast check: If Soulseek central server port is unreachable, do not block or freeze!
+    if os.environ.get("SHEROFETCH_NO_SOULSEEK"):
+        print("  [SOULSEEK] Turned off on this machine (data saver); using YouTube only.")
+        return None
     if not is_soulseek_server_reachable(timeout_sec=4):
         print(f"  [SOULSEEK] Server (server.slsknet.org:2242) unreachable. Bypassing P2P for query '{query_str}'...")
         return None

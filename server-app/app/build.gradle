@@ -1,0 +1,38 @@
+apply plugin: 'com.android.application'
+
+// The phone's server controller: a small native app, no web view, no libraries.
+android {
+    namespace = "com.sherofetch.server"
+    compileSdk = 36
+    defaultConfig {
+        applicationId "com.sherofetch.server"
+        minSdkVersion 26
+        targetSdkVersion 36
+        versionCode 1
+        versionName "1.0.0"
+    }
+    // Same release key as the SheroFetch app, kept outside the repo.
+    def ksProps = new Properties()
+    def ksFile = file(System.getenv("SHEROFETCH_KEYSTORE_PROPS") ?: "${System.getProperty('user.home')}/.config/sherofetch/release-keystore.properties")
+    if (ksFile.exists()) ksFile.withInputStream { ksProps.load(it) }
+    signingConfigs {
+        release {
+            if (ksProps['storeFile']) {
+                storeFile file(ksProps['storeFile'])
+                storePassword ksProps['storePassword']
+                keyAlias ksProps['keyAlias']
+                keyPassword ksProps['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (ksProps['storeFile']) signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

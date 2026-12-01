@@ -1,0 +1,15 @@
+<resources>
+    <!-- SheroFetch's crayon paper and ink -->
+    <color name="paper">#F8F1E4</color>
+    <color name="card">#FFFDF8</color>
+    <color name="ink">#2B1F17</color>
+    <color name="ink2">#5C4A3D</color>
+    <color name="rule">#E6D9C3</color>
+    <color name="accent">#B3261E</color>
+    <color name="accentInk">#FFF8EE</color>
+    <color name="seal">#1E5BA8</color>
+    <color name="ok">#2E7D4F</color>
+    <color name="warn">#B26A00</color>
+    <color name="chip">#EFE5D3</color>
+    <color name="ic_bg">#B3261E</color>
+</resources>

@@ -32,7 +32,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,8 +83,14 @@ STATE_DIR.mkdir(parents=True, exist_ok=True)
 GUEST_DIR.mkdir(parents=True, exist_ok=True)
 
 
+RECENT: list[str] = []  # the last lines of the log, for the control app
+
+
 def log(*a) -> None:
-    print(time.strftime("%H:%M:%S"), *a, flush=True)
+    line = " ".join(str(x) for x in (time.strftime("%H:%M:%S"), *a))
+    print(line, flush=True)
+    RECENT.append(line[:300])
+    del RECENT[:-40]
 
 
 # ----------------------------------------------------------------------------- Supabase
@@ -250,6 +256,23 @@ def serve_file(job_id: str, e: int, s: str, dl: int = 0):
     if not p.exists():
         raise HTTPException(404, "This machine no longer has that song.")
     BYTES_SERVED[0] += p.stat().st_size if dl else 0
+    cap = settings()["serve_kbps"]
+    if cap:
+        # Capped to save the phone's data and battery: streamed in slices, a little at a time.
+        def slow():
+            chunk = max(8, cap) * 1024 // 4
+            with open(p, "rb") as f:
+                while True:
+                    block = f.read(chunk)
+                    if not block:
+                        return
+                    yield block
+                    time.sleep(0.25)
+        from urllib.parse import quote
+        disp = "attachment" if dl else "inline"
+        name = quote(entry.get("name") or p.name)
+        return StreamingResponse(slow(), media_type=AUDIO_TYPES.get(p.suffix.lower(), "application/octet-stream"),
+                                 headers={"content-length": str(p.stat().st_size), "content-disposition": f"{disp}; filename*=UTF-8''{name}"})
     return FileResponse(p, media_type=AUDIO_TYPES.get(p.suffix.lower(), "application/octet-stream"),
                         filename=entry.get("name") or p.name, content_disposition_type="attachment" if dl else "inline")
 
@@ -554,7 +577,12 @@ async def run_job(job: dict) -> None:
             cmd += [flag, job[key]]
     if job.get("duration"):
         cmd += ["--duration", str(job["duration"])]
+    st = settings()
     env = dict(os.environ, PYTHONUNBUFFERED="1", SHEROFETCH_MUSIC_DIR=str(base))
+    if st["limit_kbps"]:
+        env["SHEROFETCH_LIMIT_RATE"] = f"{st['limit_kbps']}K"
+    if not st["soulseek"]:
+        env["SHEROFETCH_NO_SOULSEEK"] = "1"
     ACTIVE[jid] = {"query": job["query"], "started": time.time()}
     log("fetching", jid[:8], job["query"])
     proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(ROOT), env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -672,19 +700,123 @@ def on_battery() -> bool:
     return bool(bat) and not bat.get("charging")
 
 
-def accepting() -> bool:
-    """A phone running on its own battery stops taking new songs below LOW_BATTERY percent, so it
-    never drains itself flat; it starts again once it is charging or back above the line."""
-    bat = VITALS.battery()
-    if not bat or bat.get("charging") or bat.get("pct") is None:
+# ----------------------------------------------------------------------------- local settings
+# Set from the machine itself (the Shero Server app on a phone, or by editing the file), read again
+# whenever it changes, so nothing needs a restart. The Control Room's power switch still works on top.
+
+SETTINGS_FILE = CONF_DIR / "server.json"
+DEFAULTS = {
+    "paused": False,          # switched off on this machine
+    "mode": "global",         # global: songs are served over the internet; local: fetch and keep only, no tunnel
+    "limit_kbps": 0,          # YouTube download cap in KB/s, 0 = none
+    "serve_kbps": 0,          # cap on serving songs to other devices in KB/s, 0 = none
+    "soulseek": True,         # use Soulseek (it cannot be capped, so data savers turn it off)
+    "capacity": CAPACITY,     # songs fetched at the same time
+    "wifi_only": False,       # take songs only on Wi-Fi
+    "charging_only": False,   # take songs only while charging
+    "min_battery": LOW_BATTERY,
+}
+_settings = {"mtime": None, "value": dict(DEFAULTS)}
+
+
+def settings() -> dict:
+    try:
+        m = SETTINGS_FILE.stat().st_mtime
+    except OSError:
+        return dict(DEFAULTS)
+    if m != _settings["mtime"]:
+        try:
+            loaded = json.loads(SETTINGS_FILE.read_text())
+            _settings["value"] = {**DEFAULTS, **{k: v for k, v in loaded.items() if k in DEFAULTS}}
+        except (OSError, ValueError):
+            pass
+        _settings["mtime"] = m
+    return dict(_settings["value"])
+
+
+def save_settings(changes: dict) -> dict:
+    cur = settings()
+    for k, v in changes.items():
+        if k not in DEFAULTS:
+            continue
+        d = DEFAULTS[k]
+        if isinstance(d, bool):
+            cur[k] = bool(v)
+        elif isinstance(d, int):
+            cur[k] = max(0, min(int(v), 100 if k == "min_battery" else 4 if k == "capacity" else 100000))
+        elif k == "mode" and v in ("global", "local"):
+            cur[k] = v
+    cur["capacity"] = max(1, cur["capacity"])
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur, indent=1))
+    tmp.replace(SETTINGS_FILE)
+    apply_settings()
+    return cur
+
+
+_wifi = {"at": 0.0, "on": True}
+
+
+def on_wifi() -> bool:
+    """Termux only: is the phone on Wi-Fi? Asked at most once a minute (termux-api is slow)."""
+    if not IS_TERMUX or not shutil.which("termux-wifi-connectioninfo"):
         return True
-    return bat["pct"] > LOW_BATTERY
+    if time.time() - _wifi["at"] > 60:
+        _wifi["at"] = time.time()
+        try:
+            out = subprocess.run(["termux-wifi-connectioninfo"], capture_output=True, text=True, timeout=15).stdout
+            _wifi["on"] = json.loads(out or "{}").get("supplicant_state") == "COMPLETED"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return _wifi["on"]
+
+
+def why_waiting() -> str | None:
+    """Why this machine is not taking songs right now, in words, or None when it is."""
+    st = settings()
+    if POWER[0] == "off":
+        return "Switched off in the Control Room"
+    if st["paused"]:
+        return "Switched off on this machine"
+    bat = VITALS.battery()
+    charging = bool(bat) and bool(bat.get("charging"))
+    if st["charging_only"] and bat and not charging:
+        return "Waiting to be plugged in"
+    if bat and not charging and bat.get("pct") is not None and bat["pct"] <= st["min_battery"]:
+        return f"Battery at {bat['pct']}%, below {st['min_battery']}%"
+    if st["wifi_only"] and not on_wifi():
+        return "Waiting for Wi-Fi"
+    return None
+
+
+def accepting() -> bool:
+    """Takes new songs unless switched off, or a battery, charging or Wi-Fi rule says wait."""
+    return why_waiting() is None
+
+
+def tunnel_wanted() -> bool:
+    st = settings()
+    return POWER[0] != "off" and not st["paused"] and st["mode"] == "global"
+
+
+def apply_settings() -> None:
+    """Start or stop the tunnel and wake lock to match the settings."""
+    if POWER[0] == "off":
+        return
+    st = settings()
+    if TUN:
+        if tunnel_wanted():
+            TUN.resume()
+        elif not TUN.paused.is_set():
+            TUN.pause()
+    wake_lock(not st["paused"])
 
 
 async def slot(n: int) -> None:
     idle = 0
     while not STOP.is_set():
-        if POWER[0] == "off" or not accepting():
+        if POWER[0] == "off" or not accepting() or n >= settings()["capacity"]:
             try:
                 await asyncio.wait_for(STOP.wait(), timeout=30)
             except asyncio.TimeoutError:
@@ -749,9 +881,7 @@ def go_to_sleep() -> None:
 
 def wake_up() -> None:
     POWER[0] = "on"
-    wake_lock(True)
-    if TUN:
-        TUN.resume()
+    apply_settings()
     log("switched on from the app")
     event("info", f"{WORKER_NAME} was switched on.")
 
@@ -806,7 +936,8 @@ async def heartbeat() -> None:
                 "os": "Android (Termux)" if IS_TERMUX else f"{platform.system()} {platform.release()}", "python": platform.python_version(),
                 "ytdlp": VITALS.ytdlp, "sockseek": bool(shutil.which("sockseek")), "soulseek_account": (HOME / ".config" / "sockseek" / "sockseek.conf").exists(),
                 "tunnel_mode": "named" if TUN and TUN.named else ("quick" if TUN else "off"),
-                "tunnel": "off" if not TUN else ("up" if tunnel_ok else ("checking" if url and tunnel_ok is None else "down")), "tunnel_restarts": TUN.restarts if TUN else 0,
+                "tunnel": "off" if not TUN or not tunnel_wanted() else ("up" if tunnel_ok else ("checking" if url and tunnel_ok is None else "down")), "tunnel_restarts": TUN.restarts if TUN else 0,
+                "waiting": why_waiting(), "settings": settings(),
                 "backend_5050": await local_backend_up(), "active": [{"id": k, **v} for k, v in ACTIVE.items()],
                 "done": COUNTS["done"], "failed": COUNTS["failed"], "bytes_served": BYTES_SERVED[0],
                 "cpu": cpu, "load1": VITALS.load1(), "mem_pct": VITALS.mem(), "rx_bps": rx, "tx_bps": tx,
@@ -814,7 +945,7 @@ async def heartbeat() -> None:
                 "music_dir": str(OWNER_DIR), "capacity": CAPACITY, "latency_ms": SUPA.latency_ms,
             }
             await SUPA.rpc("worker_heartbeat", p_id=WORKER_ID, p_name=WORKER_NAME, p_kind=WORKER_KIND,
-                           p_public_url=url if tunnel_ok else None, p_version=VERSION, p_capacity=CAPACITY,
+                           p_public_url=url if tunnel_ok and tunnel_wanted() else None, p_version=VERSION, p_capacity=settings()["capacity"],
                            p_accepting=accepting(), p_stats=stats, p_sample=sample)
             if time.time() - last_requeue > 60:
                 last_requeue = time.time()
@@ -842,6 +973,106 @@ def serve_files() -> uvicorn.Server:
     return server
 
 
+# ----------------------------------------------------------------------------- local control
+# A small HTTP API on 127.0.0.1 only, for the Shero Server app on the same phone. Every request
+# needs the token in ~/.config/sherofetch/control-token; the app gets it through Termux's
+# RUN_COMMAND, which Android lets only apps the person allowed use.
+
+CONTROL_PORT = int(C.get("CONTROL_PORT", "5052"))
+CONTROL_TOKEN_FILE = CONF_DIR / "control-token"
+
+
+def control_token() -> str:
+    import secrets
+
+    if not CONTROL_TOKEN_FILE.exists() or not CONTROL_TOKEN_FILE.read_text().strip():
+        CONTROL_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CONTROL_TOKEN_FILE.write_text(secrets.token_urlsafe(24))
+        try:
+            os.chmod(CONTROL_TOKEN_FILE, 0o600)
+        except OSError:
+            pass
+    return CONTROL_TOKEN_FILE.read_text().strip()
+
+
+def control_status() -> dict:
+    bat = VITALS.battery()
+    st = settings()
+    return {
+        "name": WORKER_NAME, "version": VERSION, "uptime_s": round(time.time() - VITALS.started),
+        "power": POWER[0], "waiting": why_waiting(), "settings": st,
+        "tunnel": "off" if not TUN or not tunnel_wanted() else ("up" if TUN.url else "starting"), "public_url": TUN.url if TUN and tunnel_wanted() else None,
+        "battery": bat, "wifi": on_wifi() if st["wifi_only"] else None,
+        "active": [{"id": k, "query": v.get("query"), "for_s": round(time.time() - v.get("started", time.time()))} for k, v in ACTIVE.items()],
+        "done": COUNTS["done"], "failed": COUNTS["failed"], "bytes_served": BYTES_SERVED[0],
+        "soulseek_account": (HOME / ".config" / "sockseek" / "sockseek.conf").exists(),
+        "music_dir": str(OWNER_DIR), "log": RECENT[-25:],
+    }
+
+
+def serve_control():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    token = control_token()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):  # quiet
+            pass
+
+        def _send(self, code: int, body: dict) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _ok(self) -> bool:
+            if hmac.compare_digest(self.headers.get("x-shero-token", ""), token):
+                return True
+            self._send(401, {"error": "token"})
+            return False
+
+        def do_GET(self):  # noqa: N802
+            if not self._ok():
+                return
+            if self.path == "/status":
+                self._send(200, control_status())
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self):  # noqa: N802
+            if not self._ok():
+                return
+            n = int(self.headers.get("content-length") or 0)
+            try:
+                body = json.loads(self.rfile.read(min(n, 10000)) or b"{}")
+            except ValueError:
+                return self._send(400, {"error": "bad json"})
+            if self.path == "/settings":
+                save_settings(body)
+                log("settings changed on this machine:", ", ".join(f"{k}={v}" for k, v in body.items()))
+                self._send(200, control_status())
+            elif self.path == "/restart-tunnel" and TUN:
+                TUN.restart()
+                self._send(200, {"ok": True})
+            elif self.path == "/stop":
+                self._send(200, {"ok": True})
+                if LOOP:
+                    LOOP.call_soon_threadsafe(STOP.set)
+            else:
+                self._send(404, {"error": "not found"})
+
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", CONTROL_PORT), Handler)
+    except OSError as e:
+        log("control port not available:", e)
+        return None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log(f"control API on 127.0.0.1:{CONTROL_PORT}")
+    return srv
+
+
 async def main() -> None:
     missing = [k for k in ("SUPABASE_URL", "SUPABASE_KEY", "WORKER_EMAIL", "WORKER_PASSWORD", "FILE_SECRET") if not C.get(k)]
     if missing:
@@ -865,7 +1096,9 @@ async def main() -> None:
     event("info", f"{WORKER_NAME} worker {VERSION} started" + (f", handed back {released} unfinished song(s)" if released else ""))
     log(f"{WORKER_NAME} worker up: capacity {CAPACITY}, files on :{FILE_PORT}, owner songs to {OWNER_DIR}")
     wake_lock(True)
-    tasks = [asyncio.create_task(heartbeat())] + [asyncio.create_task(slot(i)) for i in range(CAPACITY)]
+    apply_settings()
+    control = serve_control()
+    tasks = [asyncio.create_task(heartbeat())] + [asyncio.create_task(slot(i)) for i in range(max(CAPACITY, 4))]
     await STOP.wait()
     log("stopping")
     try:
@@ -879,6 +1112,8 @@ async def main() -> None:
         TUN.stop()
     wake_lock(False)
     server.should_exit = True
+    if control:
+        control.shutdown()
 
 
 # ----------------------------------------------------------------------------- first-time setup

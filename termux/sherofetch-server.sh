@@ -14,6 +14,7 @@ PIDFILE="$HOME/.sherofetch_server.pid"
 WPIDFILE="$HOME/.sherofetch_worker.pid"
 WLOG="$HOME/sherofetch_worker.log"
 TOKEN_FILE="$CONF_DIR/token"
+STOPPED="$CONF_DIR/stopped"   # present after a deliberate stop: boot and the watchdog leave it off
 
 export SHEROFETCH_MUSIC_DIR="${SHEROFETCH_MUSIC_DIR:-/sdcard/Music/SheroFetch}"
 export SHEROFETCH_HOST="${SHEROFETCH_HOST:-0.0.0.0}"
@@ -59,7 +60,12 @@ supervise() {
 }
 
 case "${1:-start}" in
+  autostart)
+    # Boot and the 15-minute watchdog: start unless someone stopped the server on purpose.
+    if [ -e "$STOPPED" ]; then echo "stopped on purpose; not starting"; exit 0; fi
+    exec "$SELF" start ;;
   start)
+    rm -f "$STOPPED"
     start_worker
     if running; then echo "already running (pid $(cat "$PIDFILE"))"; exit 0; fi
     ensure_token
@@ -81,6 +87,7 @@ case "${1:-start}" in
     supervise "$WLOG" python -u worker/sherofetch_worker.py
     ;;
   stop)
+    mkdir -p "$CONF_DIR"; : >"$STOPPED"
     if running; then kill "$(cat "$PIDFILE")"; echo stopped; else echo "not running"; fi
     rm -f "$PIDFILE"
     pkill -f "^python backend_server.py" 2>/dev/null
@@ -89,12 +96,18 @@ case "${1:-start}" in
     pkill -f "^python -u worker/sherofetch_worker.py" 2>/dev/null
     command -v termux-wake-unlock >/dev/null && termux-wake-unlock
     ;;
-  restart) "$SELF" stop; sleep 1; "$SELF" start ;;
+  restart) "$SELF" stop >/dev/null; sleep 1; "$SELF" start ;;
   status)
     if wrunning; then echo "worker running (supervisor pid $(cat "$WPIDFILE"))"; else echo "worker not running"; fi
     if running; then echo "running (supervisor pid $(cat "$PIDFILE"))"; else echo "not running"; exit 1; fi
     ;;
   token) ensure_token; echo "$SHEROFETCH_TOKEN" ;;
+  control-token)
+    # For the Shero Server app on this phone (asked through Termux RUN_COMMAND). Made by the worker
+    # on first start; made here too so pairing works before the worker has ever run.
+    f="$CONF_DIR/control-token"
+    if [ ! -s "$f" ]; then mkdir -p "$CONF_DIR"; python -c 'import secrets; print(secrets.token_urlsafe(24))' > "$f"; chmod 600 "$f"; fi
+    cat "$f" ;;
   logs) tail -n "${2:-50}" "$LOG" ;;
   wlogs) tail -n "${2:-50}" "$WLOG" ;;
   install-boot)
@@ -104,7 +117,7 @@ case "${1:-start}" in
 # Started by Termux:Boot after the phone boots.
 # the worker holds the wake lock only while switched on
 pgrep -x sshd >/dev/null || sshd
-"$SELF" start
+"$SELF" autostart
 EOF
     chmod +x "$HOME/.termux/boot/10-sherofetch"
     echo "boot hook installed: $HOME/.termux/boot/10-sherofetch"
@@ -114,5 +127,5 @@ EOF
         && echo "watchdog scheduled every 15 minutes"
     fi
     ;;
-  *) echo "usage: $0 [start|stop|restart|status|token|install-boot|logs]"; exit 1 ;;
+  *) echo "usage: $0 [start|stop|restart|status|token|control-token|install-boot|logs]"; exit 1 ;;
 esac

@@ -1,0 +1,13 @@
+<resources>
+    <color name="paper">#120E0B</color>
+    <color name="card">#1C1612</color>
+    <color name="ink">#F4ECDF</color>
+    <color name="ink2">#C2B4A2</color>
+    <color name="rule">#2E2620</color>
+    <color name="accent">#F29A2E</color>
+    <color name="accentInk">#1A120A</color>
+    <color name="seal">#5CC7C1</color>
+    <color name="ok">#5FCB8B</color>
+    <color name="warn">#F0B44C</color>
+    <color name="chip">#2A221C</color>
+</resources>
