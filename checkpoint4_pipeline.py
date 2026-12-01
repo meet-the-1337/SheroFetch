@@ -2490,7 +2490,8 @@ def audit_album_folder(
         "tracks": tracks_report
     }
 
-    if write_reports:
+    # The worker turns these off: in a phone's Music folder they are only clutter next to the songs.
+    if write_reports and not os.environ.get("SHEROFETCH_NO_REPORTS"):
         try:
             # 1. album_report.json
             (folder / "album_report.json").write_text(json.dumps(audit_data, indent=2), encoding="utf-8")

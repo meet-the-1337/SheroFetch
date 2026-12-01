@@ -583,7 +583,7 @@ async def run_job(job: dict) -> None:
     if job.get("duration"):
         cmd += ["--duration", str(job["duration"])]
     st = settings()
-    env = dict(os.environ, PYTHONUNBUFFERED="1", SHEROFETCH_MUSIC_DIR=str(base))
+    env = dict(os.environ, PYTHONUNBUFFERED="1", SHEROFETCH_MUSIC_DIR=str(base), SHEROFETCH_NO_REPORTS="1")
     if st["limit_kbps"]:
         env["SHEROFETCH_LIMIT_RATE"] = f"{st['limit_kbps']}K"
     if not st["soulseek"]:
