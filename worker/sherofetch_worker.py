@@ -300,6 +300,11 @@ def cover_thumb(cover: Path, w: int) -> Path:
 def serve_cover(job_id: str, e: int, s: str, w: int = 0):
     entry = _check("c", job_id, e, s)
     cover = entry.get("cover")
+    # The song's own artwork ("Artist - Title.jpg") first: songs with no known album share one
+    # folder, and its cover.jpg only shows whichever song was fetched last.
+    own = Path(entry.get("path") or "").with_suffix(".jpg")
+    if own.is_file():
+        cover = str(own)
     if not cover or not Path(cover).exists():
         raise HTTPException(404, "No cover art for this song.")
     path = Path(cover)
@@ -660,7 +665,7 @@ async def run_job(job: dict) -> None:
     if not path.exists():
         await finish(jid, False, None, None, "The song was fetched but the file is missing.")
         return
-    cover = path.parent / "cover.jpg"
+    cover = path.with_suffix(".jpg") if path.with_suffix(".jpg").is_file() else path.parent / "cover.jpg"
     lrc_file = path.with_suffix(".lrc")
     lrc = lrc_file.read_text(encoding="utf-8", errors="replace") if lrc_file.exists() else None
     artist, track = result.get("artist") or job.get("artist") or "", result.get("track") or job.get("title") or path.stem

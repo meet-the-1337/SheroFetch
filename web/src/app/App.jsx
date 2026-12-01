@@ -17,6 +17,7 @@ const TABS = [['fetch', 'Fetch'], ['queue', 'Queue'], ['library', 'Library'], ['
 const ANY_LINK = /^https?:\/\/\S+$/i
 const LIST_LINK = /spotify\.com\/(intl-[a-z]+\/)?(playlist|album)\/|youtube\.com\/playlist|music\.apple\.com\/.+\/(playlist|album)\/|jiosaavn\.com\/(featured|album|s\/playlist)\//i
 export const linkKind = (u) => (LIST_LINK.test(u) && !/[?&](v|i)=/.test(u) ? 'playlist' : /youtube\.com\/watch.*[?&]list=/.test(u) && !/[?&]v=/.test(u) ? 'playlist' : 'track')
+const SOCIAL = /instagram\.com|tiktok\.com|facebook\.com|fb\.watch|snapchat\.com/i
 const firstLink = (text) => (String(text || '').match(/https?:\/\/\S+/) || [''])[0].replace(/[).,]+$/, '')
 // Only "(From ...)" and "(feat. ...)" are dropped: a remix, live or lofi version is a different song.
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[([]\s*(from|feat\.?|ft\.?|featuring)\b[^)\]]*[)\]]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
@@ -325,7 +326,17 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
     <section className="fetchview" aria-labelledby="fetch-title">
       <h1 id="fetch-title">What should Shero fetch?</h1>
       {!asked && profile.role !== 'owner' && devices?.length === 0 && <DeviceChoice onSetup={onSetup} onDone={() => setAsked(true)} />}
-      {shared && isLink && (
+      {shared && isLink && (SOCIAL.test(q) ? (
+        // Instagram, TikTok and Facebook do not tell other apps which song a reel uses.
+        <div className="sharedcard" role="status">
+          <p><b>Which song is in this reel?</b></p>
+          <p className="muted small">Instagram does not tell other apps the song a reel uses. Its name is at the bottom of the reel, next to the ♫. Type it here and Shero fetches the full song.</p>
+          <div className="sharedcard__acts">
+            <button className="btn btn--primary" type="button" onClick={() => { setShared(false); setQ(''); setTimeout(() => document.getElementById('appq')?.focus(), 50) }}>Type the song name</button>
+            <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => queue({ query: q.trim(), url: q.trim() })}>Fetch the reel’s sound as it is</button>
+          </div>
+        </div>
+      ) : (
         <div className="sharedcard" role="status">
           <p><b>{isList ? 'A playlist was shared to SheroFetch' : 'A song was shared to SheroFetch'}</b></p>
           <p className="muted small sharedcard__link">{q.trim()}</p>
@@ -334,7 +345,7 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
             <button className="btn btn--ghost" type="button" onClick={() => { setShared(false); setQ('') }}>Not now</button>
           </div>
         </div>
-      )}
+      ))}
       <form className="searchrow" role="search" onSubmit={(e) => { e.preventDefault(); if (isLink) queue({ query: q.trim(), url: q.trim() }); else if (results[0]) queue({ query: `${results[0].artist} - ${results[0].title}`, ...results[0] }) }}>
         <label className="visually-hidden" htmlFor="appq">Song, artist or playlist link</label>
         <input id="appq" className="field" type="search" autoComplete="off" spellCheck="false" placeholder="Song, artist, or a Spotify or YouTube link" value={q} onChange={(e) => setQ(e.target.value)} />

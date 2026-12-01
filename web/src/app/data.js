@@ -122,7 +122,8 @@ export function fileUrl(job, links, kind = 'file', download = false) {
 }
 
 /** A small cover for lists, about 200 px, instead of the 1-2 MB original. */
-export const thumbUrl = (job, links) => { const u = fileUrl(job, links, 'cover'); return u && `${u}&w=200` }
+// a=1: covers are now each song's own art; the old shared-folder ones stay cached for a week otherwise
+export const thumbUrl = (job, links) => { const u = fileUrl(job, links, 'cover'); return u && `${u}&w=200&a=1` }
 
 export const machineName = (id) => (id === 'worker_phone' ? 'phone' : id === 'worker_pc' ? 'PC' : 'machine')
 export const fmtTime = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '')

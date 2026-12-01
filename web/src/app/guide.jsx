@@ -39,7 +39,7 @@ const STEPS = [
   {
     title: 'Try it once',
     body: isNative
-      ? 'Fetch one song now. You can also share a song from YouTube, Spotify or Instagram straight to SheroFetch from the Share menu.'
+      ? 'Fetch one song now. You can also share a song from YouTube or Spotify straight to SheroFetch from the Share menu.'
       : 'Fetch one song now and watch it in the Queue. Most songs take under a minute.',
   },
 ]
@@ -77,7 +77,7 @@ const FAQ = [
   ['Poweramp (ya koi aur player) mein kaise dikhega?', 'Gaane Music/SheroFetch mein save hote hain, to har player unhe khud dhoondh leta hai. Kisi gaane pe "Open" dabao to woh tumhare player mein khulega. Library > Playlists > "Make jams" se playlists bhi ban jaati hain, bina dobara download kiye.'],
   ['Galat gaana aa gaya, ab?', 'Library mein us gaane ke ⋯ menu mein "Wrong song?" dabao. Shero ko jo dusre uploads mile the woh dikhenge, sahi wala chuno. Ya YouTube ka link paste kar do, wahi fetch ho jaayega.'],
   ['Kisi aur app se seedha kaise bhejun?', isNative
-    ? 'YouTube, Spotify ya Instagram mein Share dabao aur SheroFetch chuno. Link Fetch tab mein aa jaayega, bas ek tap.'
+    ? 'YouTube ya Spotify mein Share dabao aur SheroFetch chuno, link Fetch tab mein aa jaayega, bas ek tap. Instagram reel share karoge to Shero poochega ki kaunsa gaana hai, kyunki Instagram gaane ka naam apps ko nahi batata (reel ke neeche ♫ ke paas likha hota hai).'
     : 'Phone pe SheroFetch app install karo, phir kisi bhi app ke Share menu se SheroFetch chuno.'],
   ['Playlist follow karna kya hai?', 'Playlist ka link paste karte waqt "Follow" tick karo. Har hafte Shero us playlist ke naye gaane khud le aayega; jo pehle se hain woh dobara nahi aayenge.'],
   ['Gaana ready hone pe pata kaise chalega?', isNative
