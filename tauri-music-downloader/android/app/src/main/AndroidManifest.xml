@@ -33,6 +33,12 @@
 
         </activity>
 
+        <!-- Home-screen widget: say a song, search, and the last songs that arrived. -->
+        <receiver android:name=".ShelfWidget" android:exported="false" android:label="SheroFetch">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_shelf_info" />
+        </receiver>
+
         <!-- Lock-screen and notification controls for the song playing in the app. -->
         <service android:name=".PlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback">
             <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
@@ -52,6 +58,12 @@
         </provider>
     </application>
 
+    <!-- The phone's speech recognizer, for saying a song instead of typing it. -->
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
+    </queries>
+
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -62,4 +74,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- "Your song is ready" notifications, checked in the background even when the app is closed. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Sharing Music/SheroFetch with a PC on the same Wi-Fi. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 </manifest>

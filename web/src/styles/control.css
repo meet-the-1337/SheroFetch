@@ -51,3 +51,12 @@ code { font-size: var(--text-sm); }
   .sparks { grid-template-columns: minmax(0, 1fr); }
   .table { display: block; overflow-x: auto; }
 }
+
+/* machine settings, changed from here and applied by the machine */
+.msettings { margin-top: var(--space-sm); border-top: var(--rule-hair) solid var(--color-rule); padding-top: var(--space-xs); }
+.msettings summary { min-height: 40px; display: flex; align-items: center; font-weight: 700; font-size: var(--text-sm); cursor: pointer; }
+.msettings summary:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.msettings__body { display: grid; gap: var(--space-sm); padding-block: var(--space-sm); }
+.msettings select { min-height: 36px; padding: 0 var(--space-xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-control); background: var(--color-paper); color: var(--color-ink); font: inherit; }
+.msettings .check { display: flex; align-items: center; gap: var(--space-xs); font-size: var(--text-sm); }
+.msettings .check input { width: 18px; height: 18px; accent-color: var(--color-accent); }

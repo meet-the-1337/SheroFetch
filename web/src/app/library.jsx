@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, rpc } from '../lib/supabase.js'
 import { fileUrl, thumbUrl, machineName, fmtTime, loadLrc, ytSearch, YT_LINK, cleanYt } from './data.js'
 import { usePlaylists, SavePicker } from './lists.jsx'
+import { Parties, AddToParty, Wrapped, WifiPanel } from './extras.jsx'
 import { isNative, apiUrl, saveToPhone, savedPath, localSrc, phoneIndex, phoneSongs, audioName, localArt, openInPlayer, writeJam, removeFromPhone, forgetSaved } from '../lib/native.js'
 
 // Album names the resolver or tagger uses when the real album is not known.
@@ -181,6 +182,7 @@ export function Library({ jobs, state, links, onPlay, playing, profile }) {
   const [tick, bump] = useState(0)
   const [auto, setAuto] = useState(autoSaveOn)
   const [note, setNote] = useState('')
+  const [wrapped, setWrapped] = useState(false)
   const playlists = usePlaylists(jobs)
 
   useEffect(() => { if (isNative) phoneIndex().then(setOnPhone) }, [tick, picking])
@@ -239,7 +241,13 @@ export function Library({ jobs, state, links, onPlay, playing, profile }) {
           <h1 id="lib-title">{done.length ? 'Your library' : 'No songs yet'}</h1>
           {done.length > 0 && <p className="muted small">{done.length} {done.length === 1 ? 'song' : 'songs'}{isNative ? `, ${onPhoneCount} on this phone` : ''}</p>}
         </div>
-        {done.length > 0 && <button className="btn btn--primary" type="button" onClick={() => setPicking(true)}>{isNative ? 'Save to phone' : 'Save to PC'}</button>}
+        {done.length > 0 && (
+          <div className="lib__headacts">
+            <button className="btn" type="button" onClick={() => setWrapped(true)}>Your year</button>
+            <button className="btn btn--primary" type="button" onClick={() => setPicking(true)}>{isNative ? 'Save to phone' : 'Save to PC'}</button>
+          </div>
+        )}
+        {wrapped && <Wrapped songs={songs} onClose={() => setWrapped(false)} />}
       </div>
 
       {done.length > 0 && (
@@ -264,7 +272,7 @@ export function Library({ jobs, state, links, onPlay, playing, profile }) {
         </div>
       )}
 
-      {!done.length && <p className="muted">Fetched songs land here, ready to save to your phone or PC.</p>}
+      {!done.length && <p className="muted">Fetched songs land here, ready to save to your phone or PC. Shero is napping by the door until then.</p>}
       {note && <p className="note" role="status">{note} <button className="link" type="button" onClick={() => setNote('')}>OK</button></p>}
 
       {nameHits.length > 0 && cat === 'songs' && (
@@ -292,9 +300,13 @@ export function Library({ jobs, state, links, onPlay, playing, profile }) {
             </div>
           </div>
         ) : cat === 'storage' ? (
-          <Storage songs={songs} onChange={() => bump((n) => n + 1)} setNote={setNote} />
+          <>
+            <WifiPanel />
+            <Storage songs={songs} onChange={() => bump((n) => n + 1)} setNote={setNote} />
+          </>
         ) : cat !== 'songs' ? (
           <>
+            {cat === 'playlists' && <Parties setNote={setNote} />}
             {cat === 'playlists' && <Follows jobs={jobs} />}
             {cat === 'playlists' && <Jams songs={songs} playlists={groups} makeJam={makeJam} done={(n) => setNote(n ? `Made ${n} ${n === 1 ? 'playlist' : 'playlists'} in Music/SheroFetch/Playlists. Poweramp lists them under Playlists.` : 'No playlists made: save some songs to the phone first.')} />}
             {groups.length ? (
@@ -382,12 +394,14 @@ function SongRow({ s, q, links, saving, playing, onPlay, onSave, onChanged }) {
           <p className="more__info">{[r.album && !PLACEHOLDER_ALBUMS.includes(r.album) ? r.album : null, tags?.mood && cap(tags.mood), tags?.language, r.size_mb && `${r.size_mb} MB`].filter(Boolean).join(', ')}</p>
           {!j.shared_by && <button type="button" onClick={() => openPanel('wrong')}>Wrong song?</button>}
           <button type="button" onClick={() => openPanel('send')}>Send to a friend</button>
+          <button type="button" onClick={() => openPanel('party')}>Add to a party</button>
           {isNative && local && remote && <button type="button" onClick={onSave}>Save again</button>}
           <button type="button" onClick={() => rpc('forget_job', { p_job: j.id })}>Remove from this list</button>
         </div>
       </details>
       {panel === 'wrong' && <WrongSong s={s} onClose={() => setPanel(null)} onChanged={onChanged} />}
       {panel === 'send' && <SendSong j={j} onClose={() => setPanel(null)} />}
+      {panel === 'party' && <AddToParty j={j} onClose={() => setPanel(null)} />}
     </li>
   )
 }

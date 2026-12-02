@@ -27,7 +27,10 @@ public class MainActivity extends BridgeActivity {
 
     /** A link shared from another app ("Share > SheroFetch") is handed to the page to fetch. */
     private void takeShare(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        if (intent == null) return;
+        String action = intent.getStringExtra("sf_action");
+        if (action != null) { SheroSavePlugin.action(action); intent.removeExtra("sf_action"); return; }
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
         String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
         if (text != null && !text.trim().isEmpty()) SheroSavePlugin.shared(text, subject);

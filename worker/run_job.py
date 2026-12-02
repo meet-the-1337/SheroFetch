@@ -28,6 +28,7 @@ DERIVATIVE = re.compile(
     r"piano|guitar|tutorial|lesson|reaction|mashup|medley|1 hour|10 hours|extended|bass ?boosted|chipmunk|"
     r"teaser|trailer|shorts?|status|ringtone|parody|dance ?mix|unplugged|rehearsal|fan ?made|tik ?tok|experience|version|edit|loop)\b", re.I)
 YT_VIDEO = re.compile(r"(youtube\.com/watch\?v=|youtu\.be/)")
+SOCIAL = re.compile(r"instagram\.com|tiktok\.com|facebook\.com|fb\.watch|snapchat\.com", re.I)
 FEAT = re.compile(r"\s*[\(\[]?\b(feat\.?|ft\.?|featuring|with)\b.*$", re.I)
 
 
@@ -104,6 +105,93 @@ def pick_upload(artist: str, title: str, duration: float):
     return f"https://www.youtube.com/watch?v={ranked[0][1]['id']}", candidates
 
 
+def identify_reel(url: str):
+    """Instagram and TikTok never say which song a reel uses. Its sound is downloaded, a 20 s slice
+    from a third of the way in is sent to the site's /api/identify (Gemini listens to it), and the
+    answer becomes the song to fetch. Returns (artist, title) or (None, None)."""
+    import base64
+    import subprocess
+    import tempfile
+    import urllib.request
+
+    import yt_dlp
+    import checkpoint4_pipeline as pipeline
+
+    site, token = os.environ.get("SHEROFETCH_SITE"), os.environ.get("SHEROFETCH_TOKEN")
+    if not site or not token:
+        return None, None
+    with tempfile.TemporaryDirectory() as tmp:
+        print("[REEL] Listening to the reel to find its song...", flush=True)
+        opts = {"quiet": True, "no_warnings": True, "noprogress": True, "format": "bestaudio/best", "outtmpl": f"{tmp}/reel.%(ext)s", "noplaylist": True}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[REEL] Could not download the reel: {e}", flush=True)
+            return None, None
+        src = next(Path(tmp).glob("reel.*"), None)
+        if not src:
+            return None, None
+        length = float(info.get("duration") or 0) or 30.0
+        ff = pipeline.get_ffmpeg_path() or "ffmpeg"
+        ans = {}
+        # Up to three 20 s slices (a fifth, under half, and two thirds in): the first one where
+        # Shero hears clear sung words that match a song's lyrics wins.
+        for i, frac in enumerate((0.33, 0.66, 0.15)):
+            start = max(0.0, min(length * frac, length - 20))
+            clip = Path(tmp) / f"clip{i}.mp3"
+            subprocess.run([ff, "-y", "-loglevel", "error", "-ss", f"{start:.1f}", "-t", "20", "-i", str(src), "-ac", "1", "-ar", "22050", "-b:a", "64k", str(clip)], timeout=60)
+            if not clip.exists():
+                continue
+            body = json.dumps({"audio": base64.b64encode(clip.read_bytes()).decode(), "mime": "audio/mp3",
+                               "hint": (info.get("description") or "")[:300]}).encode()
+            req = urllib.request.Request(f"{site}/api/identify", data=body, method="POST",
+                                         headers={"content-type": "application/json", "authorization": f"Bearer {token}"})
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    ans = json.loads(r.read())
+            except Exception as e:  # noqa: BLE001
+                print(f"[REEL] Recognition failed: {e}", flush=True)
+                continue
+            if ans.get("known"):
+                break
+            print(f"[REEL] Slice {i + 1}: heard '{(ans.get('heard') or '')[:60]}', no match yet.", flush=True)
+            if length <= 25:
+                break
+    if ans.get("known") and ans.get("title"):
+        print(f"[REEL] It is '{ans.get('artist')} - {ans.get('title')}' ({ans.get('confidence')}).", flush=True)
+        return ans.get("artist") or "", ans["title"]
+    print("[REEL] The song was not recognised.", flush=True)
+    return None, None
+
+
+def upgrade(a) -> None:
+    """--mode upgrade: ask Soulseek for a real FLAC or 320 kbps copy of a song already on disk. A
+    copy whose length is within 4 s of the current file replaces it; anything else is left alone."""
+    import shutil
+    import tempfile
+    import checkpoint4_pipeline as pipeline
+
+    old = Path(a.file)
+    have = audio_length(str(old)) or a.duration or 0
+    with tempfile.TemporaryDirectory(dir=str(old.parent)) as tmp:
+        got = pipeline.run_sockseek_query(f"{a.artist} {a.title}", Path(tmp), timeout_sec=150,
+                                          prefer_flac=a.format == "flac", audio_format=a.format)
+        if not got or not Path(got).exists():
+            print("@@RESULT " + json.dumps({"status": "none"}), flush=True)
+            return
+        new_len = audio_length(str(got)) or 0
+        if have and new_len and abs(new_len - have) > 4:
+            print(f"[UPGRADE] Soulseek copy is {new_len:.0f}s, the song is {have:.0f}s: not the same recording.", flush=True)
+            print("@@RESULT " + json.dumps({"status": "none"}), flush=True)
+            return
+        target = old.with_suffix(Path(got).suffix.lower())
+        shutil.move(str(got), str(target))
+        if target != old:
+            old.unlink(missing_ok=True)
+    print("@@RESULT " + json.dumps({"status": "upgraded", "path": str(target), "source": f"Soulseek P2P ({target.suffix.lstrip('.').upper()})"}), flush=True)
+
+
 def audio_length(path: str):
     try:
         import mutagen
@@ -116,7 +204,8 @@ def audio_length(path: str):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["track", "playlist"], default="track")
+    ap.add_argument("--mode", choices=["track", "playlist", "upgrade"], default="track")
+    ap.add_argument("--file")
     ap.add_argument("--query", required=True)
     ap.add_argument("--artist")
     ap.add_argument("--title")
@@ -133,9 +222,20 @@ def main() -> None:
         print("@@RESULT " + json.dumps(playlist_resolver.resolve_playlist(a.url or a.query), default=str), flush=True)
         return
 
+    if a.mode == "upgrade":
+        upgrade(a)
+        return
+
     import checkpoint4_pipeline as pipeline
 
     artist, title = (a.artist or "").strip(), (a.title or "").strip()
+    if a.url and SOCIAL.search(a.url):
+        artist, title = identify_reel(a.url)
+        if not title:
+            print("@@RESULT " + json.dumps({"status": "failed", "code": "reel_unknown",
+                  "reason": "Could not recognise the song in this reel. Type its name instead; it shows at the bottom of the reel."}), flush=True)
+            return
+        a.url, a.query = None, f"{artist} - {title}"
     if not (artist and title) and " - " in a.query and not a.url:
         artist, title = [p.strip() for p in a.query.split(" - ", 1)]
     album = re.sub(r"\s*-\s*(single|ep)$", "", (a.album or "").strip(), flags=re.I) or None

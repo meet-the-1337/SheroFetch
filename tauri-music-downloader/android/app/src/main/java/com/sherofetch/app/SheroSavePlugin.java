@@ -77,6 +77,106 @@ public class SheroSavePlugin extends Plugin {
         call.resolve(r);
     }
 
+    /* ---------------------------------------------------------------- widget buttons */
+
+    private static String pendingAction;
+
+    /** A widget button (voice, fetch, library) opened the app; the page acts on it. */
+    static void action(String what) {
+        pendingAction = what;
+        if (current != null) {
+            JSObject e = new JSObject();
+            e.put("action", what);
+            current.notifyListeners("action", e);
+        }
+    }
+
+    @PluginMethod
+    public void takeAction(PluginCall call) {
+        JSObject r = new JSObject();
+        if (pendingAction != null) r.put("action", pendingAction);
+        pendingAction = null;
+        call.resolve(r);
+    }
+
+    /** The last songs that arrived, for the widget. */
+    @PluginMethod
+    public void updateWidget(PluginCall call) {
+        com.getcapacitor.JSArray songs = call.getArray("songs");
+        getContext().getSharedPreferences("sherofetch-widget", android.content.Context.MODE_PRIVATE).edit()
+            .putString("songs", songs == null ? "[]" : songs.toString()).apply();
+        ShelfWidget.refresh(getContext());
+        call.resolve();
+    }
+
+    /** Asks the launcher to place the widget on the home screen (Android shows its own confirmation). */
+    @PluginMethod
+    public void pinWidget(PluginCall call) {
+        android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(getContext());
+        JSObject r = new JSObject();
+        boolean ok = m.isRequestPinAppWidgetSupported()
+            && m.requestPinAppWidget(new android.content.ComponentName(getContext(), ShelfWidget.class), null, null);
+        r.put("ok", ok);
+        call.resolve(r);
+    }
+
+    /* ---------------------------------------------------------------- saying a song */
+
+    @PluginMethod
+    public void listen(PluginCall call) {
+        Intent i = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, call.getString("prompt", "Say a song"))
+            .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        try {
+            startActivityForResult(call, i, "listenDone");
+        } catch (Exception e) {
+            call.reject("This phone has no speech recognizer. Install or enable Google voice typing.");
+        }
+    }
+
+    @com.getcapacitor.annotation.ActivityCallback
+    private void listenDone(PluginCall call, androidx.activity.result.ActivityResult result) {
+        if (call == null) return;
+        JSObject r = new JSObject();
+        if (result.getResultCode() == android.app.Activity.RESULT_OK && result.getData() != null) {
+            java.util.ArrayList<String> said = result.getData().getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+            if (said != null && !said.isEmpty()) r.put("text", said.get(0));
+        }
+        call.resolve(r);
+    }
+
+    /* ---------------------------------------------------------------- Wi-Fi share with a PC */
+
+    private WifiShare share;
+
+    @PluginMethod
+    public void startShare(PluginCall call) {
+        try {
+            if (share != null) share.stop();
+            share = new WifiShare(getContext(), root());
+            JSObject r = new JSObject();
+            r.put("url", share.start());
+            call.resolve(r);
+        } catch (Exception e) {
+            share = null;
+            call.reject(e.getMessage() == null ? "Could not start sharing" : e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void stopShare(PluginCall call) {
+        if (share != null) share.stop();
+        share = null;
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (share != null) share.stop();
+        super.handleOnDestroy();
+    }
+
     /* ---------------------------------------------------------------- "your song is ready" */
 
     /** Turn on the background check: the server address, its public key and this person's notify key. */

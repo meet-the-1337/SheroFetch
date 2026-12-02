@@ -6,19 +6,19 @@ import { createKid } from '../three/kid.js'
 import { createBubble, pickLine } from './bubble.js'
 import { createStoryTour } from '../three/story.js'
 
-const PET = ['Hehe, aur karo!', 'Wahi wala spot!', 'Pyaar se, pyaar se.']
-const SPIN = ['Chakkar aa gaya…', 'Phir se!', 'Duniya ghoom rahi hai.']
+const PET = ['Hehe, more please!', 'Right there. That spot.', 'Gently, gently. I am a cotton ball.']
+const SPIN = ['Mewaku… so dizzy…', 'Again! Mou ikkai!', 'The whole of Saitama is spinning.']
 const TV = [
-  ['Channel Shero', 'Kya sunoge?'],
-  ['Tonight', 'Gaana raat'],
-  ['Weather', 'Dhoop, phir gaane'],
-  ['News', 'Kutta gaana laaya'],
+  ['Channel Shero', 'What shall we hear?'],
+  ['Tonight', 'Song night'],
+  ['Weather', 'Sunny, then songs'],
+  ['News', 'Dog fetches song, again'],
   ['Action Kamen', 'Action Beam!', true],
 ]
-const HERO_LINES = ['WAHAHAHA! Action Beam!', 'Action Kamen Z!', 'Buri Buri Zaemon ko hara diya! Hahaha!']
-const KID_TEASE = ['Mummy ko mat batana!', 'Shero ko ghumane le jaana bhool gaya...', 'Hehehe! Dekho mera Buri-Buri boogie!', 'Action Kamen ki nayi movie aa rahi hai!']
-const DANCE_LINES = ['Buri Buri Boogie! (ケツだけ星人)', 'Sharmao mat, naacho naacho!', 'Dekho mera Buri-Buri step!']
-const BONE_LINES = ['Laaya! Phir se phenko!', 'Mil gaya! Aur?', 'Haddi meri hai, ab.']
+const HERO_LINES = ['WAHAHAHA! Action Beam!', 'Action Kamen Z!', 'Justice wins again! Wahaha!']
+const KID_TEASE = ['Don’t tell Mom!', 'I forgot to take Shero for his walk…', 'Hehehe! Watch my butt dance!', 'A new Action Kamen movie is coming!']
+const DANCE_LINES = ['Buri Buri Boogie! (ケツだけ星人)', 'Don’t be shy, dance!', 'Behold, my secret dance move!']
+const BONE_LINES = ['Got it! Throw it again!', 'Yatta! Another?', 'This bone is mine now.']
 const ROOM_X = 80
 const VIEWS = {
   yard: { pos: new THREE.Vector3(1.2, 2.9, 15), look: new THREE.Vector3(0, 2.7, -3) },
@@ -28,7 +28,7 @@ const VIEWS = {
 const YARD_SPOT = new THREE.Vector3(1.5, 0, 2.6)
 const KID_YARD = new THREE.Vector3(3.3, 0, 1.4)
 const KID_ROOM = new THREE.Vector3(ROOM_X - 1.6, 0, 2.0)
-const KID_LINES = ['Shero, gaana le aa!', 'Mera kutta sabse smart hai.', 'Homework baad mein, gaana pehle!', 'Hehe, ek aur gaana?', ...KID_TEASE]
+const KID_LINES = ['Shero, fetch me a song!', 'My dog is the smartest in Kasukabe.', 'Songs first, homework later!', 'Hehe, one more song?', ...KID_TEASE]
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
 
 export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBtn, onPlace } = {}) {
@@ -179,7 +179,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
     if (mode !== 'idle' || place !== 'yard') return
     mode = 'travel'
     syncButton()
-    bubble.say('Chalo andar!', 1400)
+    bubble.say('Tadaima! Inside we go!', 1400)
     const door = yard.doorWorld()
     if (!stage.still) {
       pup.setRunning(true)
@@ -208,7 +208,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
     })
     mode = 'idle'
     syncButton()
-    bubble.say('Ghar aa gaye! TV pe tap karo.', 2600)
+    bubble.say('Home! Tap the TV.', 2600)
   }
 
   async function goOutside() {
@@ -227,7 +227,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
     })
     mode = 'idle'
     syncButton()
-    bubble.say('Bahar ki hawa!', 1600)
+    bubble.say('Fresh air!', 1600)
   }
   // Tap the yard: the bone flies there, Shero fetches it in his mouth and brings it back.
   async function tossBone(point) {
@@ -243,7 +243,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
       if (stage.still) { bone.position.copy(to); done(); return }
       flight = { t: 0, dur: 0.75, from: new THREE.Vector3(2.6, 1.6, 4.4), to, arc: 2.2, done }
     })
-    bubble.say('Haddi!', 900)
+    bubble.say('Bone!', 900)
     await walkTo(to.clone().sub(new THREE.Vector3(0, 0, 0.6)), 6.5)
     pup.socket.add(bone)
     bone.position.set(0, 0, 0)
@@ -267,7 +267,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
     syncButton()
     const home = pup.root.position.clone()
     const b = yard.bowlWorld()
-    bubble.say('Khaana!', 900)
+    bubble.say('Itadakimasu!', 900)
     await walkTo(new THREE.Vector3(b.x + 0.1, 0, b.z + 1.0), 5.5)
     pup.root.rotation.y = Math.PI
     pup.eat(2.4)
@@ -277,7 +277,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
     await walkTo(home, 4.5)
     pup.root.rotation.y = -0.32
     pup.pet()
-    bubble.say('Pet bhar gaya. Ab gaana?', 2000)
+    bubble.say('Gochisousama. Now, a song?', 2000)
     mode = 'idle'
     syncButton()
   }
@@ -312,7 +312,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
 
   let down = null
   canvas.addEventListener('pointerenter', () => {
-    if (!greeted && mode === 'idle') { greeted = true; bubble.say('Bolo, kaunsa gaana? Darwaza bhi khula hai.') }
+    if (!greeted && mode === 'idle') { greeted = true; bubble.say('Which song shall I fetch? The door is open too.') }
   })
   canvas.addEventListener('pointerdown', (e) => {
     if (mode !== 'idle') return
@@ -338,13 +338,13 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
       aim(e)
       if (hits(kid.root)) { kid.wave(); bubble.say(pickLine(KID_LINES), 2400) }
       else if (place === 'yard' && hits(yard.bowl)) dinner()
-      else if (place === 'yard' && yard.waterDish && hits(yard.waterDish)) { pup.sniff(); bubble.say('Slurp slurp... Thanda paani!', 2000) }
+      else if (place === 'yard' && yard.waterDish && hits(yard.waterDish)) { pup.sniff(); bubble.say('Slurp slurp… cold water!', 2000) }
       else if (place === 'yard' && yard.plate && hits(yard.plate)) bubble.say('Nohara (野原) family residence! Kasukabe, Saitama.', 2600)
-      else if (place === 'yard' && yard.car && hits(yard.car)) bubble.say('Hiroshi papa ki gaadi! 32 saal ka loan chal raha hai!', 2800)
+      else if (place === 'yard' && yard.car && hits(yard.car)) bubble.say('Papa’s car. Only 32 more years of loan payments!', 2800)
       else if (place === 'yard' && (hits(yard.door) || hits(yard.house))) goInside()
-      else if (place === 'yard' && hits(yard.doghouse)) { pup.perk(); bubble.say('Ye mera ghar hai. Chhota, par mera.', 2400) }
-      else if (place === 'yard' && hits(yard.trike)) bubble.say('Shinchan ki laal tricycle! Fast drive!', 2500)
-      else if (place === 'yard' && hits(yard.mailbox)) { pup.perk(); bubble.say('Chitthi aayi? Shayad gaana aaya!', 2400) }
+      else if (place === 'yard' && hits(yard.doghouse)) { pup.perk(); bubble.say('My house. Small, but mine.', 2400) }
+      else if (place === 'yard' && hits(yard.trike)) bubble.say('The red tricycle! Full speed!', 2500)
+      else if (place === 'yard' && hits(yard.mailbox)) { pup.perk(); bubble.say('Mail! Maybe it is a song.', 2400) }
       else if (place === 'yard') {
         const g = ray.intersectObject(yard.ground)[0]
         if (g) tossBone(g.point)
@@ -352,12 +352,12 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
       else if (place === 'room' && hits(room.tv)) {
         tvAt = (tvAt + 1) % TV.length
         room.setScreen(...TV[tvAt])
-        if (TV[tvAt][2]) { kid.actionPose(); bubble.say(pickLine(HERO_LINES), 2800) } else bubble.say('Channel badlo, gaana wahi!', 1800)
+        if (TV[tvAt][2]) { kid.actionPose(); bubble.say(pickLine(HERO_LINES), 2800) } else bubble.say('New channel, same song!', 1800)
       } else if (place === 'room' && room.comic && hits(room.comic)) { kid.actionPose(); bubble.say('Action Kamen comic volume 15! Action Beam!', 2800) }
       else if (place === 'room' && room.phone && hits(room.phone)) bubble.say('Trrring! "Moshi moshi, Nohara family residence desu!"', 2600)
-      else if (place === 'room' && (hits(room.snack) || hits(room.pot))) { pup.beg(); bubble.say('Chocobi! Ya fir garam chai?', 2600) }
-      else if (place === 'room' && hits(room.crayons)) bubble.say('Crayon se hi toh bana hoon!', 2200)
-      else if (place === 'room' && hits(room.sofa)) bubble.say('Sofa pe allowed nahi hoon. Shh.', 2200)
+      else if (place === 'room' && (hits(room.snack) || hits(room.pot))) { pup.beg(); bubble.say('Chocobi! Or warm tea?', 2600) }
+      else if (place === 'room' && hits(room.crayons)) bubble.say('I am made of crayon, you know.', 2200)
+      else if (place === 'room' && hits(room.sofa)) bubble.say('I am not allowed on the sofa. Shh.', 2200)
     }
     stage.poke(1.2)
     down = null
@@ -369,7 +369,7 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
   canvas.addEventListener('dblclick', (e) => {
     if (mode !== 'idle') return
     if (!hitsPup(e)) {
-      if (hits(kid.root)) { kid.dance(); pup.pet(); bubble.say('Buri Buri Boogie! (ケツだけ星人) Naacho naacho!', 2600); stage.poke(2.8) }
+      if (hits(kid.root)) { kid.dance(); pup.pet(); bubble.say('Buri Buri Boogie! (ケツだけ星人) Dance, dance!', 2600); stage.poke(2.8) }
       return
     }
     pup.setCurl(true)
@@ -384,16 +384,16 @@ export function mountHero(canvas, bubbleEl, { onDrawn, onLost, houseBtn, storyBt
     results(n) {
       if (mode !== 'idle') return
       pup.sniff()
-      bubble.say(n ? 'Sniff sniff… ye wala?' : 'Kuch nahi mila. Spelling dekho?')
+      bubble.say(n ? 'Sniff sniff… this one?' : 'Gomen! Nothing. Check the spelling?')
       stage.poke(1.5)
     },
     picked(title) { room.setScreen('Up next', title || 'Gaana') },
-    needInvite() { pup.sniff(); bubble.say('Pehle invite dikhao!', 3200); stage.poke(1.5) },
-    treat() { pup.beg(3); bubble.say('Snack? Main baith ke maangta hoon!', 3000); stage.poke(3) },
+    needInvite() { pup.sniff(); bubble.say('Invite first, please!', 3200); stage.poke(1.5) },
+    treat() { pup.beg(3); bubble.say('Snack? Look, I am sitting nicely!', 3000); stage.poke(3) },
     // Shero runs off screen to fetch. Resolves once he is gone (at once under reduced motion).
     runOff() {
       if (stage.still || mode !== 'idle') return Promise.resolve()
-      bubble.say('Abhi laaya!', 1200)
+      bubble.say('On it!', 1200)
       pup.setRunning(true)
       mode = 'run'
       speed = 0

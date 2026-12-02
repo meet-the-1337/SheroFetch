@@ -9,7 +9,7 @@ const HOME = new THREE.Vector3(1.9, 0, 2.6)
 const BONE_HOME = new THREE.Vector3(0.2, BONE_Y, 3.3)
 const FIELD = { x: 8.4, zMin: -13.5, zMax: 4.4 }
 const HOUSE = new THREE.Vector3(-4.3, 0, -6.4)
-const LINES = { 1: 'Ek aur!', 3: 'Bas itna hi?', 5: 'Tum thak gaye? Main nahi.', 7: 'Ye wala ab mera hai.', 10: 'Cotton ball mode!' }
+const LINES = { 1: 'Again!', 3: 'Is that all?', 5: 'You are tired? I am not.', 7: 'This bone is mine now.', 10: 'Cotton ball mode! Sugoi!' }
 
 const angleTo = (from, to) => Math.atan2(to.x - from.x, to.z - from.z)
 const turn = (cur, want, rate, dt) => {

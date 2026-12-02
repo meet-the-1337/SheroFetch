@@ -164,6 +164,7 @@ function Machine({ w, online, samples, running }) {
       <header><h2>{w.name}</h2><strong>{w.power === 'off' ? (s.asleep ? 'switched off, sleeping' : 'switching off…') : online ? (running.length ? `fetching ${running.length}` : 'hosting, idle') : 'asleep'}</strong>
         <PowerSwitch m={w} /></header>
       <p className="muted small">{online ? `${s.os || ''}, up ${dur(s.uptime_s)}, worker ${w.version}` : `Last heard from ${ago(w.last_seen)}`}</p>
+      {s.waiting && online && <p className="note">Waiting: {s.waiting}</p>}
       {running.map((j) => <p key={j.id} className="note">{j.title || j.query}: {j.stage} ({Math.round(j.progress * 100)}%)</p>)}
       <dl className="kv">
         <div><dt>CPU</dt><dd>{pct(s.cpu)}</dd></div>
@@ -178,17 +179,72 @@ function Machine({ w, online, samples, running }) {
         <div><dt>Served</dt><dd>{bytes(s.bytes_served)}</dd></div>
         <div><dt>Supabase latency</dt><dd>{s.latency_ms != null ? `${s.latency_ms} ms` : 'n/a'}</dd></div>
         <div><dt>Tunnel</dt><dd>{s.tunnel || 'n/a'}{s.tunnel_restarts ? `, ${s.tunnel_restarts} restarts` : ''}</dd></div>
-        <div><dt>Local server :5050</dt><dd>{s.backend_5050 ? 'up' : 'down'}</dd></div>
         <div><dt>Soulseek</dt><dd>{s.sockseek ? (s.soulseek_account ? 'ready' : 'no account') : 'not installed'}</dd></div>
         <div><dt>yt-dlp</dt><dd>{s.ytdlp || 'n/a'}</dd></div>
         <div><dt>This run</dt><dd>{s.done ?? 0} done, {s.failed ?? 0} failed</dd></div>
       </dl>
+      {s.settings && <MachineSettings w={w} current={s.settings} />}
       <div className="sparks">
         <Spark label="CPU" values={samples.map((x) => x.cpu)} format={pct} />
         <Spark label="Download" values={samples.map((x) => x.rx_bps)} format={rate} />
         <Spark label="Upload" values={samples.map((x) => x.tx_bps)} format={rate} />
       </div>
     </article>
+  )
+}
+
+// The same switches as the Shero Server app on the phone, from anywhere: the change is stored with
+// the machine and applied by it within a minute, the next time it checks in.
+const SPEEDS = [[0, 'No limit'], [5120, '5 MB/s'], [2048, '2 MB/s'], [1024, '1 MB/s'], [512, '500 KB/s'], [256, '250 KB/s']]
+const PRESETS = {
+  'Full speed': { limit_kbps: 0, serve_kbps: 0, soulseek: true, capacity: 2, wifi_only: false },
+  Balanced: { limit_kbps: 2048, serve_kbps: 1024, soulseek: true, capacity: 1, wifi_only: false },
+  Saver: { limit_kbps: 512, serve_kbps: 256, soulseek: false, capacity: 1, wifi_only: true },
+}
+
+function MachineSettings({ w, current }) {
+  const [want, setWant] = useState(null)
+  const [msg, setMsg] = useState('')
+  const st = { ...current, ...(want || {}) }
+  async function change(c) {
+    const next = { ...st, ...c }
+    setWant(next)
+    setMsg('Sending…')
+    try {
+      await rpc('set_machine_settings', { p_id: w.id, p_settings: next })
+      setMsg(`Sent. ${w.name} applies it within a minute.`)
+    } catch (e) { setMsg(String(e?.message || e)) }
+  }
+  const preset = Object.entries(PRESETS).find(([, p]) => Object.entries(p).every(([k, v]) => st[k] === v))?.[0]
+  return (
+    <details className="msettings">
+      <summary>Settings{preset ? `: ${preset}` : ''}, {st.mode === 'local' ? 'this machine only' : 'worldwide'}{st.paused ? ', switched off on the machine' : ''}</summary>
+      <div className="msettings__body">
+        <div className="seg" role="group" aria-label="Who can get songs">
+          <button type="button" aria-selected={st.mode !== 'local'} onClick={() => change({ mode: 'global' })}>Worldwide</button>
+          <button type="button" aria-selected={st.mode === 'local'} onClick={() => change({ mode: 'local' })}>This machine only</button>
+        </div>
+        <div className="seg" role="group" aria-label="Preset">
+          {Object.keys(PRESETS).map((k) => <button key={k} type="button" aria-selected={preset === k} onClick={() => change(PRESETS[k])}>{k}</button>)}
+        </div>
+        <label className="lbl">Download speed
+          <select value={st.limit_kbps || 0} onChange={(e) => change({ limit_kbps: Number(e.target.value) })}>{SPEEDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+        </label>
+        <label className="lbl">Sending to friends
+          <select value={st.serve_kbps || 0} onChange={(e) => change({ serve_kbps: Number(e.target.value) })}>{SPEEDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+        </label>
+        <label className="lbl">Songs at the same time
+          <select value={st.capacity || 1} onChange={(e) => change({ capacity: Number(e.target.value) })}>{[1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}</select>
+        </label>
+        <label className="check"><input type="checkbox" checked={Boolean(st.soulseek)} onChange={(e) => change({ soulseek: e.target.checked })} /> Use Soulseek</label>
+        <label className="check"><input type="checkbox" checked={Boolean(st.wifi_only)} onChange={(e) => change({ wifi_only: e.target.checked })} /> Only on Wi-Fi</label>
+        <label className="check"><input type="checkbox" checked={Boolean(st.charging_only)} onChange={(e) => change({ charging_only: e.target.checked })} /> Only while charging</label>
+        <label className="lbl">Stop below battery
+          <select value={st.min_battery ?? 20} onChange={(e) => change({ min_battery: Number(e.target.value) })}>{[5, 10, 15, 20, 30, 40, 50].map((n) => <option key={n} value={n}>{n}%</option>)}</select>
+        </label>
+        <p className="help" aria-live="polite">{msg}</p>
+      </div>
+    </details>
   )
 }
 

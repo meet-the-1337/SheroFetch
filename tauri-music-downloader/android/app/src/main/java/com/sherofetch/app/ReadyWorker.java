@@ -102,7 +102,7 @@ public class ReadyWorker extends Worker {
             nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Songs ready", NotificationManager.IMPORTANCE_DEFAULT));
         }
         JSONObject first = rows.optJSONObject(0);
-        String title = rows.length() == 1 ? "Mil gaya! " + first.optString("title") : "Mil gaya! " + rows.length() + " songs are ready";
+        String title = rows.length() == 1 ? "Yatta! " + first.optString("title") + " is ready" : "Yatta! " + rows.length() + " songs are ready";
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < Math.min(rows.length(), 6); i++) {
             JSONObject r = rows.optJSONObject(i);

@@ -182,3 +182,36 @@ export function forgetSaved(ids) {
   ids.forEach((id) => delete all[id])
   try { localStorage.setItem(SAVED_KEY, JSON.stringify(all)) } catch { /* storage off */ }
 }
+
+/* ---------- voice ---------- */
+
+/** The phone's own speech recognizer (free, no account). Resolves with what was said. */
+export const canListen = Boolean(SheroSave)
+export async function listen() {
+  if (!SheroSave) throw new Error('Speaking a song works in the Android app.')
+  const r = await SheroSave.listen({ prompt: 'Say a song or an artist' })
+  return r?.text || ''
+}
+
+/* ---------- home-screen widget ---------- */
+
+/** The widget shows the last few finished songs; the page tells it whenever they change. */
+export const updateWidget = (songs) => SheroSave?.updateWidget({ songs: songs.slice(0, 4) }).catch(() => {})
+
+/* ---------- sending songs to a PC over Wi-Fi ---------- */
+
+/** Starts a small server on this phone for the local network: the PC opens its address and can
+ *  download Music/SheroFetch or upload songs to it. Resolves with { url } (address and key). */
+export const startWifiShare = () => SheroSave.startShare()
+export const stopWifiShare = () => SheroSave?.stopShare().catch(() => {})
+
+/** Widget buttons that opened the app: 'voice', 'fetch' or 'library'. */
+export function onAction(cb) {
+  if (!SheroSave) return () => {}
+  SheroSave.takeAction().then((r) => { if (r?.action) cb(r.action) }).catch(() => {})
+  const h = SheroSave.addListener('action', (e) => cb(e.action))
+  return () => h.then((x) => x.remove())
+}
+
+/** Asks the home screen to add the SheroFetch widget. Resolves false when the launcher cannot. */
+export const pinWidget = () => (SheroSave ? SheroSave.pinWidget().then((r) => Boolean(r?.ok)).catch(() => false) : Promise.resolve(false))

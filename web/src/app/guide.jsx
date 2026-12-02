@@ -1,6 +1,6 @@
-// The first-run guide (three steps, once) and the help sheet with common questions in Hinglish.
+// The first-run guide (three steps, once) and the help sheet with the common questions.
 import { useEffect, useRef, useState } from 'react'
-import { isNative } from '../lib/native.js'
+import { isNative, pinWidget } from '../lib/native.js'
 
 const KEY = 'sf-welcomed'
 export const welcomed = () => { try { return localStorage.getItem(KEY) === '1' } catch { return true } }
@@ -70,35 +70,39 @@ export function Guide({ onClose, onTry }) {
 }
 
 const FAQ = [
-  ['Gaana kaise mangwaun?', 'Fetch tab mein gaane ya artist ka naam likho, list mein se sahi wala chuno aur Fetch dabao. Spotify, YouTube ya JioSaavn ka link bhi paste kar sakte ho, poori playlist bhi chalegi.'],
-  ['Gaana save kahan hota hai?', isNative
-    ? 'Phone mein Music/SheroFetch folder mein, artist aur album ke hisaab se. "Save new songs automatically" on ho to apne aap save ho jaata hai. Library mein "On this phone" dikhta hai.'
-    : 'Library mein Download dabao, ya "Save to PC" se poori playlist ek folder mein. Android app mein gaane apne aap phone mein save ho jaate hain.'],
-  ['Poweramp (ya koi aur player) mein kaise dikhega?', 'Gaane Music/SheroFetch mein save hote hain, to har player unhe khud dhoondh leta hai. Kisi gaane pe "Open" dabao to woh tumhare player mein khulega. Library > Playlists > "Make jams" se playlists bhi ban jaati hain, bina dobara download kiye.'],
-  ['Galat gaana aa gaya, ab?', 'Library mein us gaane ke ⋯ menu mein "Wrong song?" dabao. Shero ko jo dusre uploads mile the woh dikhenge, sahi wala chuno. Ya YouTube ka link paste kar do, wahi fetch ho jaayega.'],
-  ['Kisi aur app se seedha kaise bhejun?', isNative
-    ? 'YouTube ya Spotify mein Share dabao aur SheroFetch chuno, link Fetch tab mein aa jaayega, bas ek tap. Instagram reel share karoge to Shero poochega ki kaunsa gaana hai, kyunki Instagram gaane ka naam apps ko nahi batata (reel ke neeche ♫ ke paas likha hota hai).'
-    : 'Phone pe SheroFetch app install karo, phir kisi bhi app ke Share menu se SheroFetch chuno.'],
-  ['Playlist follow karna kya hai?', 'Playlist ka link paste karte waqt "Follow" tick karo. Har hafte Shero us playlist ke naye gaane khud le aayega; jo pehle se hain woh dobara nahi aayenge.'],
-  ['Gaana ready hone pe pata kaise chalega?', isNative
-    ? 'App band ho tab bhi har 15 minute mein check hota hai aur "Mil gaya!" notification aata hai. Notifications allow karna padega.'
-    : 'Tab khula ho to "Mil gaya!" dikhta hai. Browser notifications allow karoge to tab background mein ho tab bhi bata dega.'],
-  ['Dost ko gaana kaise bhejun?', 'Gaane ke ⋯ menu mein "Send to a friend" dabao aur dost ka username chuno. Gaana seedha uski Library mein aa jaata hai, dobara download nahi hota.'],
-  ['Phone ki jagah bhar gayi, kya karun?', 'Library > Storage mein dekho kaunsi playlist kitni jagah le rahi hai. Wahin se poori playlist phone se delete kar sakte ho.'],
-  ['FLAC, MP3, OPUS mein kya fark hai?', 'MP3 har jagah chalta hai. FLAC sabse achhi quality hai par file badi. OPUS chhoti file mein achhi quality. Confuse ho to MP3 rakho.'],
-  ['"Daily limit" kya hai?', 'Shero ki machines sabke liye hain, isliye har din ek limit hai. Apne PC ya phone pe Shero chalao (Devices tab) to koi limit nahi.'],
-  ['Mera PC aur phone band hai, phir bhi gaana aayega?', 'Haan, agar Shero ki koi machine on hai ya tumne apna device set up kiya hai. Gaana queue mein wait karega aur machine on hote hi aa jaayega.'],
-  ['Soulseek kya hai?', 'Ek P2P network jahan log asli FLAC aur 320 kbps files share karte hain. Gaana wahan na mile to Shero YouTube se le aata hai.'],
+  ['How do I get a song?', 'Type a song or artist on the Fetch tab, pick the right one and tap Fetch. A Spotify, YouTube or JioSaavn link works too, whole playlists included. Remember only a line of the lyrics? Switch the search to Lyrics.'],
+  ['Where do my songs go?', isNative
+    ? 'Into Music/SheroFetch on this phone, sorted by artist and album. With "Save new songs automatically" on, they land there by themselves.'
+    : 'Tap Download on a song, or "Save to PC" to save a whole playlist into one folder. In the Android app, songs save to the phone by themselves.'],
+  ['Will Poweramp (or my usual player) see them?', 'Yes. Every music player finds Music/SheroFetch on its own. Open on a song hands it to your player, and Library, Playlists, Make jams builds playlists from songs you already have, with no second download.'],
+  ['Shero brought the wrong song. Now what?', 'Gomen! Open the song’s ⋯ menu and tap "Wrong song?". Pick the right upload from the list, or paste a YouTube link. The wrong copy is replaced, not kept.'],
+  ['Can I send a song here from another app?', isNative
+    ? 'Tap Share in YouTube or Spotify and choose SheroFetch. For an Instagram reel, Shero listens to it and works out the song.'
+    : 'Install the Android app, then use any app’s Share menu.'],
+  ['Can I just say the song?', isNative ? 'Yes. Tap the microphone in the search box, or the Shero widget on your home screen, and say the song’s name.' : 'In the Android app, yes: tap the microphone in the search box.'],
+  ['What does following a playlist do?', 'Tick Follow when you paste a playlist link. Every week Shero fetches the songs added to it since; songs you already have are skipped.'],
+  ['How do I know a song is ready?', isNative
+    ? 'A "Yatta!" notification, even with the app closed (Shero checks every 15 minutes).'
+    : 'A note pops up while the tab is open; allow notifications and it tells you when the tab is in the background too.'],
+  ['How do I share songs with friends?', 'One song: its ⋯ menu, "Send to a friend". A whole playlist together: start a Party under Library, Playlists. Everyone adds songs, and everyone gets them all.'],
+  ['My Spotify Liked Songs?', 'Liked Songs have no link. Export them as a CSV (for example with Exportify) and use "Import a file" on the Fetch tab.'],
+  ['My phone is full.', 'Library, Storage shows how much space each playlist takes, and deletes a whole playlist from the phone in one go.'],
+  ['Copy songs to my PC without a cable?', isNative ? 'Library, Storage, "Send to PC over Wi-Fi". Scan the code with the PC (same Wi-Fi) and download everything, or upload songs to the phone.' : 'From the Android app: Library, Storage, "Send to PC over Wi-Fi".'],
+  ['FLAC, MP3 or OPUS?', 'MP3 plays everywhere. FLAC is the best quality but big. OPUS is small and still good. Not sure? MP3.'],
+  ['Why is there a daily limit?', 'Shero’s machines are shared by everyone. Run Shero on your own PC or phone (Devices tab) and there is no limit.'],
+  ['My PC and phone are off. Will songs still come?', 'Yes, if any SheroFetch machine is awake or you set up your own device. Songs wait in the queue until a machine is free.'],
+  ['What is Soulseek?', 'A peer-to-peer network where people share real FLAC and 320 kbps files. When a song is not there, Shero uses YouTube, and later swaps in a better copy if one appears.'],
+  ['What is Shero Wrapped?', 'Your year in songs: top artists, moods and languages. Find it under Library.'],
 ]
 
 export function Help({ onClose, onGuide, onSignOut }) {
   return (
     <Sheet label="Help" onClose={onClose} wide>
       <div className="sheet__head">
-        <h2>Madad chahiye?</h2>
+        <h2>Need a hand?</h2>
         <button className="btn btn--ghost" type="button" onClick={onClose}>Close</button>
       </div>
-      <p className="sheet__body">Sabse zyada pooche jaane wale sawaal. Kuch aur ho to owner ko message karo.</p>
+      <p className="sheet__body">The questions people ask most. Anything else, message the owner. Ganbatte!</p>
       <div className="faq">
         {FAQ.map(([q, a]) => (
           <details key={q}>
@@ -109,6 +113,7 @@ export function Help({ onClose, onGuide, onSignOut }) {
       </div>
       <div className="sheet__acts">
         <button className="btn" type="button" onClick={onGuide}>Show the intro again</button>
+        {isNative && <button className="btn" type="button" onClick={async () => { if (!(await pinWidget())) alert('Your home screen does not allow this. Long-press the home screen, choose Widgets, and find SheroFetch.') }}>Add the widget</button>}
         {onSignOut && <button className="btn btn--ghost" type="button" onClick={onSignOut}>Sign out</button>}
       </div>
     </Sheet>

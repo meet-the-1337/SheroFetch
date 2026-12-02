@@ -9,7 +9,7 @@ running in Termux, or a friend's own device) claims the job, finds and tags the 
 it back. The songs end up sorted in the phone's Music folder, where any player (Poweramp, the
 phone's own) picks them up.
 
-Live at **[sherofetch.vercel.app](https://sherofetch.vercel.app)**. Android app and the phone
+Live at **[sherofetch.vercel.app](https://sherofetch.vercel.app)**. Android app (with a home-screen widget and voice search) and the phone
 server's control app are on the [releases page](https://github.com/meet-the-1337/SheroFetch/releases/latest).
 
 > For personal use with content you have the right to download. SheroFetch does not host any
@@ -65,6 +65,12 @@ flowchart LR
 | Followed playlists | Workers re-queue each followed playlist weekly; the database skips songs the person already has |
 | Players other than our own | Songs saved under `Music/SheroFetch/Artist/Album/` with tags, cover and `.lrc` lyrics, a media scan, and `.m3u8` playlists that point at files already on the phone |
 | Sorting a library | Genre from iTunes, plus mood, language and energy from Gemini, cached per song and shared between members |
+| Which song is in an Instagram reel? Instagram never says | The worker downloads the reel, sends 20 s slices to an API where Gemini writes down the sung words; a song counts only if those words appear in its published lyrics (LRCLIB). Hindi lyrics stored in Devanagari are compared by consonant skeleton, so "rabta" matches रब्ता |
+| Finding a song from one remembered line | Gemini suggests songs for the line; each is checked against its real lyrics before it is shown as a match |
+| Better copies later | Idle workers retry songs that came from YouTube on Soulseek once a week; a copy within 4 s of the same length replaces the old file |
+| Friends building one playlist | Parties: members add songs from their libraries; "Get all songs" copies the rest into each library as a playlist, pointing at the same files |
+| Phone to PC without a cable | A small key-protected web server on the phone for the local Wi-Fi: download everything as a zip, single songs, or upload to the phone; started from a QR code |
+| Changing a phone server's limits from anywhere | The Control Room stores the settings with a revision number; the machine applies a newer revision on its next check-in |
 
 ## Repository
 

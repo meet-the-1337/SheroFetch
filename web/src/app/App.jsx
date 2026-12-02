@@ -7,8 +7,9 @@ import { usePlaylists, PlaylistCard, FailHelp } from './lists.jsx'
 import { Library, Cover, useAutoSave, PLACEHOLDER_ALBUMS } from './library.jsx'
 import { Devices, DeviceChoice, deviceChoiceMade, useMyDevices } from './devices.jsx'
 import { THEMES, getTheme, setTheme } from '../lib/theme.js'
-import { isNative, apiUrl, siteUrl, localSrc, phoneSongs, readLocalText, outbox, setOutbox, addToOutbox, mirrorMedia, onShare, enableReadyNotes, stopReadyNotes, markSeen } from '../lib/native.js'
+import { isNative, apiUrl, siteUrl, localSrc, phoneSongs, readLocalText, outbox, setOutbox, addToOutbox, mirrorMedia, onShare, enableReadyNotes, stopReadyNotes, markSeen, listen, canListen, onAction, updateWidget } from '../lib/native.js'
 import { Guide, Help, welcomed } from './guide.jsx'
+import { readSongList } from './songlist.js'
 
 const TABS = [['fetch', 'Fetch'], ['queue', 'Queue'], ['library', 'Library'], ['devices', 'Devices']]
 
@@ -28,7 +29,7 @@ export function App() {
   const { session, profile, profileError, cachedProfile } = useSession(online)
   const [localOnly, setLocalOnly] = useState(false)
   if (!hasBackend) return <Center><p>This copy of SheroFetch is not connected to its server yet.</p></Center>
-  if (session === undefined) return <Center><p className="muted">Opening Shero’s kennel…</p></Center>
+  if (session === undefined) return <Center><p className="muted">Waking Shero up…</p></Center>
   // In the Android app nothing here needs a signal: with no connection, or no answer from the
   // server, it opens on the songs already on the phone and keeps new requests until it is back.
   if (isNative && !session && localOnly) return <Offline profile={null} signedIn={false} onBack={() => setLocalOnly(false)} />
@@ -148,6 +149,20 @@ function Shell({ profile }) {
     setSheet(null)
     setTab('fetch')
   }), [])
+  // Home-screen widget: its buttons open the app here, and it lists the last songs that arrived.
+  const [voiceAt, setVoiceAt] = useState(0)
+  useEffect(() => onAction((a) => {
+    setSheet(null)
+    if (a === 'library') { setTab('library'); return }
+    setTab('fetch')
+    if (a === 'voice') setVoiceAt(Date.now())
+    else setTimeout(() => document.getElementById('appq')?.focus(), 300)
+  }), [])
+  useEffect(() => {
+    if (!isNative || state !== 'ready') return
+    const last = jobs.filter((j) => j.kind === 'track' && j.status === 'done').sort((a, b) => new Date(b.finished_at) - new Date(a.finished_at)).slice(0, 3)
+    updateWidget(last.map((j) => ({ title: j.result?.track || j.title || j.query, artist: j.result?.artist || '' })))
+  }, [jobs, state])
   // "Your song is ready" with the app closed: the background check needs this person's notify key.
   useEffect(() => {
     if (!isNative) return
@@ -155,7 +170,7 @@ function Shell({ profile }) {
   }, [])
   const running = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length
   const [held, setHeld] = useState(() => outbox().length)
-  // "Mil gaya!" toast whenever one of my songs finishes while the app is open.
+  // "Yatta!" toast whenever one of my songs finishes while the app is open.
   const [toasts, setToasts] = useState([])
   const seen = useRef(null)
   useEffect(() => {
@@ -165,13 +180,13 @@ function Shell({ profile }) {
         if (j.kind === 'track' && j.status === 'done' && seen.current.get(j.id) && seen.current.get(j.id) !== 'done') {
           const id = `${j.id}-${Date.now()}`
           const name = j.result?.track || j.title || ''
-          setToasts((t) => [...t.slice(-2), { id, text: `Mil gaya! ${name}` }])
+          setToasts((t) => [...t.slice(-2), { id, text: `Yatta! ${name} is ready.` }])
           setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3600)
           // Seen only when on screen; in the background the notification still tells the person.
           if (isNative && document.visibilityState === 'visible') markSeen()
           // On the website, a notification when the tab is in the background (if allowed).
           else if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            try { new Notification('Mil gaya!', { body: `${name}${j.result?.artist ? `, ${j.result.artist}` : ''} is ready.`, icon: '/icons/icon-192.png', tag: j.id }) } catch { /* not allowed here */ }
+            try { new Notification('Yatta! Your song is ready', { body: `${name}${j.result?.artist ? `, ${j.result.artist}` : ''} is ready.`, icon: '/icons/icon-192.png', tag: j.id }) } catch { /* not allowed here */ }
           }
         }
       }
@@ -219,7 +234,7 @@ function Shell({ profile }) {
         </div>
       </header>
       <main key={tab} className={`view view--${tab}`}>
-        {tab === 'fetch' && <Fetch profile={profile} jobs={jobs} incoming={incoming} onQueued={() => go('queue')} onSetup={() => go('devices')} />}
+        {tab === 'fetch' && <Fetch profile={profile} jobs={jobs} incoming={incoming} voiceAt={voiceAt} onQueued={() => go('queue')} onSetup={() => go('devices')} />}
         {tab === 'devices' && <Devices />}
         {tab === 'queue' && <Queue jobs={jobs} state={state} held={held} />}
         {tab === 'library' && <Library jobs={jobs} state={state} links={links} onPlay={setPlaying} playing={playing} profile={profile} />}
@@ -234,11 +249,12 @@ function Shell({ profile }) {
 
 /* ------------------------------------------------------------------ fetch */
 
-function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
+function Fetch({ profile, jobs, incoming, voiceAt, onQueued, onSetup }) {
   const devices = useMyDevices()
   const [asked, setAsked] = useState(deviceChoiceMade)
   const mineOnline = devices?.some((d) => d.online)
   const [q, setQ] = useState('')
+  const [mode, setMode] = useState('song') // 'song' or 'lyrics'
   const [results, setResults] = useState([])
   const [covers, setCovers] = useState({})
   const [format, setFormat] = useState(savedFormat())
@@ -283,7 +299,7 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
       return false
     }
     if (error) {
-      setMsg(/row-level security/i.test(error.message) ? 'You have hit today’s limit of songs. More tomorrow.' : error.message)
+      setMsg(/row-level security/i.test(error.message) ? 'That is today’s limit of songs. Oyasumi! More tomorrow.' : error.message)
       return false
     }
     if (row.kind === 'playlist' && follow) {
@@ -310,17 +326,65 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
     const term = q.trim()
     if (term.length < 2 || isLink) { setResults([]); return }
     const mine = ++seq.current
+    if (mode === 'lyrics') {
+      if (term.split(/\s+/).length < 3) { setResults([]); setMsg('Type at least three words you remember.'); return }
+      const t = setTimeout(async () => {
+        setMsg('Shero is humming it over…')
+        try {
+          const token = (await supabase.auth.getSession()).data.session?.access_token
+          const res = await fetch(apiUrl(`/api/lyrics?q=${encodeURIComponent(term)}`), { headers: { authorization: `Bearer ${token}` } })
+          const data = await res.json()
+          if (mine !== seq.current) return
+          // Each suggestion gets its cover and album from the normal search.
+          const list = await Promise.all((data.results || []).map(async (c) => {
+            try {
+              const hits = (await (await fetch(apiUrl(`/api/search?v=3&q=${encodeURIComponent(`${c.artist} ${c.title}`)}`))).json()).results || []
+              const same = hits.find((h) => songKey(h.artist, h.title).split('|')[1] === songKey('', c.title).split('|')[1]) || null
+              return { ...(same || { artist: c.artist, title: c.title, album: c.album, duration: c.duration, art: '' }), verified: c.verified }
+            } catch { return { artist: c.artist, title: c.title, album: c.album, duration: c.duration, art: '', verified: c.verified } }
+          }))
+          if (mine !== seq.current) return
+          setResults(list)
+          setMsg(data.error || (list.length ? '' : 'Gomen, no song with those words. Try another line?'))
+          list.forEach((r, i) => r.art && crayonize(r.art, i + 1).then((src) => setCovers((c) => ({ ...c, [r.art]: src }))))
+        } catch { setMsg('Lyrics search is not answering right now.') }
+      }, 700)
+      return () => clearTimeout(t)
+    }
     const t = setTimeout(async () => {
       try {
         const data = await (await fetch(apiUrl(`/api/search?v=3&q=${encodeURIComponent(term)}`))).json()
         if (mine !== seq.current) return
         setResults(data.results || [])
-        setMsg(data.error || ((data.results || []).length ? '' : 'No match. Check the spelling, or add the artist.'))
+        setMsg(data.error || ((data.results || []).length ? '' : 'Gomen, no match. Check the spelling, or add the artist.'))
         ;(data.results || []).forEach((r, i) => crayonize(r.art, i + 1).then((src) => setCovers((c) => ({ ...c, [r.art]: src }))))
-      } catch { setMsg('Search is not answering right now.') }
+      } catch { setMsg('Gomen, search is not answering right now. Try again in a moment.') }
     }, 280)
     return () => clearTimeout(t)
-  }, [q, isLink])
+  }, [q, isLink, mode])
+
+  async function speak() {
+    try {
+      const said = await listen()
+      if (said) { setMode('song'); setQ(said.replace(/^(shero|hey shero)[, ]+(fetch|play|get)?( me)?\s*/i, '')) }
+    } catch (e) { setMsg(String(e?.message || e)) }
+  }
+
+  useEffect(() => { if (voiceAt) speak() }, [voiceAt]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function importFile(file) {
+    if (!file) return
+    setBusy(true)
+    setMsg('Reading the list…')
+    try {
+      const tracks = readSongList(await file.text(), file.name)
+      if (!tracks.length) { setMsg('Gomen, no songs found in that file. It needs track and artist columns.'); return }
+      const name = file.name.replace(/\.(csv|json|txt)$/i, '').replace(/[_-]+/g, ' ').trim() || 'Imported songs'
+      const r = await rpc('import_tracks', { p_name: name, p_tracks: tracks, p_format: format, p_target: sendTo })
+      setMsg(`Imported “${name}”: ${r.queued} queued${r.waiting ? `, ${r.waiting} wait for the next days` : ''}${r.skipped ? `, ${r.skipped} already yours` : ''}.`)
+      if (r.queued) onQueued()
+    } catch (e) { setMsg(String(e?.message || e)) } finally { setBusy(false) }
+  }
 
   return (
     <section className="fetchview" aria-labelledby="fetch-title">
@@ -329,11 +393,11 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
       {shared && isLink && (SOCIAL.test(q) ? (
         // Instagram, TikTok and Facebook do not tell other apps which song a reel uses.
         <div className="sharedcard" role="status">
-          <p><b>Which song is in this reel?</b></p>
-          <p className="muted small">Instagram does not tell other apps the song a reel uses. Its name is at the bottom of the reel, next to the ♫. Type it here and Shero fetches the full song.</p>
+          <p><b>A reel was shared to SheroFetch</b></p>
+          <p className="muted small">Shero listens to the reel, picks out the sung words and finds the full song. If nobody sings in it, type the name instead; it is at the bottom of the reel, next to the ♫.</p>
           <div className="sharedcard__acts">
-            <button className="btn btn--primary" type="button" onClick={() => { setShared(false); setQ(''); setTimeout(() => document.getElementById('appq')?.focus(), 50) }}>Type the song name</button>
-            <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => queue({ query: q.trim(), url: q.trim() })}>Fetch the reel’s sound as it is</button>
+            <button className="btn btn--primary" type="button" disabled={busy} onClick={() => queue({ query: q.trim(), url: q.trim() })}>Find the song in this reel</button>
+            <button className="btn btn--ghost" type="button" onClick={() => { setShared(false); setQ(''); setTimeout(() => document.getElementById('appq')?.focus(), 50) }}>I know its name</button>
           </div>
         </div>
       ) : (
@@ -346,10 +410,17 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
           </div>
         </div>
       ))}
+      <div className="chips modechips" role="group" aria-label="Search by">
+        <button type="button" aria-pressed={mode === 'song'} onClick={() => setMode('song')}>Song or artist</button>
+        <button type="button" aria-pressed={mode === 'lyrics'} onClick={() => setMode('lyrics')}>A line of the lyrics</button>
+      </div>
       <form className="searchrow" role="search" onSubmit={(e) => { e.preventDefault(); if (isLink) queue({ query: q.trim(), url: q.trim() }); else if (results[0]) queue({ query: `${results[0].artist} - ${results[0].title}`, ...results[0] }) }}>
         <label className="visually-hidden" htmlFor="appq">Song, artist or playlist link</label>
-        <input id="appq" className="field" type="search" autoComplete="off" spellCheck="false" placeholder="Song, artist, or a Spotify or YouTube link" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button className="btn btn--primary" type="submit" disabled={busy || (!isLink && !results.length)}>{isList ? 'Fetch every song' : isLink ? 'Fetch this link' : 'Shero, gaana le aa!'}</button>
+        <span className="searchrow__box">
+          <input id="appq" className="field" type="search" autoComplete="off" spellCheck="false" placeholder={mode === 'lyrics' ? 'The words you remember, like “is this the real life”' : 'Song, artist, or a Spotify or YouTube link'} value={q} onChange={(e) => setQ(e.target.value)} />
+          {canListen && <button className="micbtn" type="button" aria-label="Say the song" title="Say the song" onClick={speak}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z" /></svg></button>}
+        </span>
+        <button className="btn btn--primary" type="submit" disabled={busy || (!isLink && !results.length)}>{isList ? 'Fetch every song' : isLink ? 'Fetch this link' : 'Fetch it, Shero!'}</button>
       </form>
       {isList && (
         <label className="followbox">
@@ -364,7 +435,7 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
             return (
               <li key={`${r.artist}|${r.title}`} className={got ? 'is-had' : ''}>
                 <img src={covers[r.art] || ''} alt="" width="56" height="56" />
-                <div><b>{r.title}</b><span>{r.artist}{r.album ? `, ${r.album}` : ''}</span>{got && <em className="had">{got === 'done' ? 'Already in your library' : 'Already in your queue'}</em>}</div>
+                <div><b>{r.title}</b><span>{r.artist}{r.album ? `, ${r.album}` : ''}</span>{mode === 'lyrics' && <em className={r.verified ? 'had' : 'maybe'}>{r.verified ? 'Lyrics match' : 'Maybe this one'}</em>}{got && <em className="had">{got === 'done' ? 'Already in your library' : 'Already in your queue'}</em>}</div>
                 <time>{fmtTime(r.duration)}</time>
                 <button className="btn btn--quiet" type="button" disabled={busy}
                   onClick={() => { if (!got || confirm(got === 'done' ? `“${r.title}” is already in your library. Fetch it again?` : `“${r.title}” is already in your queue. Fetch another copy?`)) queue({ query: `${r.artist} - ${r.title}`, ...r }) }}>{got ? 'Again' : 'Fetch'}</button>
@@ -373,6 +444,11 @@ function Fetch({ profile, jobs, incoming, onQueued, onSetup }) {
           })}
         </ul>
       )}
+      <label className="importbtn">
+        <input type="file" accept=".csv,.json,.txt,text/csv,application/json,text/plain" onChange={(e) => { importFile(e.target.files?.[0]); e.target.value = '' }} disabled={busy} />
+        <span>Import a song list</span>
+        <small>A CSV of your Spotify Liked Songs (for example from Exportify), Spotify’s own data export, or a text file with “Artist - Title” lines.</small>
+      </label>
       <div className="options">
         <fieldset className="seg">
           <legend>Format</legend>
@@ -412,7 +488,7 @@ function Queue({ jobs, state, held = 0 }) {
     <section aria-labelledby="queue-title">
       <h1 id="queue-title">{open.length ? `Shero has ${open.length} ${open.length === 1 ? 'song' : 'songs'} to fetch` : 'Nothing waiting'}</h1>
       {held > 0 && <p className="note">{held} {held === 1 ? 'song was' : 'songs were'} asked for with no signal and will join the queue when the phone is back online.</p>}
-      {!open.length && !trouble.length && !held && !lists.length && <p className="muted">Songs you ask for show up here until they are ready.</p>}
+      {!open.length && !trouble.length && !held && !lists.length && <p className="muted">Songs you ask for show up here until they are ready. For now Shero is sunbathing on the porch.</p>}
       {lists.map((pl) => <PlaylistCard key={pl.parent.id} pl={pl} Row={JobRow} />)}
       <ol className="rows">
         {loose.map((j) => <JobRow key={j.id} job={j} />)}

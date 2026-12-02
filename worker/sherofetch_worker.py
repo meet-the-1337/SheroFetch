@@ -77,6 +77,7 @@ IDLE_POLL_BATTERY = int(C.get("IDLE_POLL_BATTERY", "30"))
 OFF_CHECK = int(C.get("OFF_CHECK", "60"))  # seconds between "still off?" checks when plugged in
 OFF_CHECK_BATTERY = int(C.get("OFF_CHECK_BATTERY", "300"))  # ... and on battery
 LINK_DAYS = 30
+SITE = C.get("SHEROFETCH_SITE", "https://sherofetch.vercel.app")
 IS_TERMUX = "com.termux" in os.environ.get("PREFIX", "")
 
 STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -588,6 +589,12 @@ async def run_job(job: dict) -> None:
         env["SHEROFETCH_LIMIT_RATE"] = f"{st['limit_kbps']}K"
     if not st["soulseek"]:
         env["SHEROFETCH_NO_SOULSEEK"] = "1"
+    # For links to reels (Instagram, TikTok...): the song is recognised by the site's /api/identify.
+    try:
+        env["SHEROFETCH_TOKEN"] = await SUPA._auth()
+        env["SHEROFETCH_SITE"] = SITE
+    except Exception:  # noqa: BLE001
+        pass
     ACTIVE[jid] = {"query": job["query"], "started": time.time()}
     log("fetching", jid[:8], job["query"])
     proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(ROOT), env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -955,6 +962,10 @@ async def heartbeat() -> None:
             await SUPA.rpc("worker_heartbeat", p_id=WORKER_ID, p_name=WORKER_NAME, p_kind=WORKER_KIND,
                            p_public_url=url if tunnel_ok and tunnel_wanted() else None, p_version=VERSION, p_capacity=settings()["capacity"],
                            p_accepting=accepting(), p_stats=stats, p_sample=sample)
+            try:
+                await pull_settings()
+            except Exception as e:  # noqa: BLE001
+                log("settings check failed:", e)
             if time.time() - last_follow > 3600:
                 last_follow = time.time()
                 try:
@@ -987,6 +998,85 @@ def serve_files() -> uvicorn.Server:
     server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
     threading.Thread(target=server.run, daemon=True).start()
     return server
+
+
+# ----------------------------------------------------------------------------- settings from the Control Room
+
+REV_FILE = STATE_DIR / "settings_rev"
+
+
+async def pull_settings() -> None:
+    """The owner can change a machine's limits in the Control Room; apply them once per change."""
+    got = await SUPA.rpc("worker_settings", p_id=WORKER_ID) or {}
+    rev = int(got.get("rev") or 0)
+    try:
+        applied = int(REV_FILE.read_text())
+    except (OSError, ValueError):
+        applied = 0
+    if rev > applied and isinstance(got.get("settings"), dict):
+        save_settings(got["settings"])
+        REV_FILE.write_text(str(rev))
+        log("settings changed from the Control Room:", ", ".join(f"{k}={v}" for k, v in got["settings"].items()))
+
+
+# ----------------------------------------------------------------------------- better copies
+
+
+async def upgrader() -> None:
+    """When idle, songs this machine fetched from YouTube are tried on Soulseek again (each at most
+    once a week); a real FLAC or 320 kbps copy replaces the YouTube one."""
+    await asyncio.sleep(600)
+    while not STOP.is_set():
+        try:
+            st = settings()
+            if POWER[0] != "off" and accepting() and not ACTIVE and st["soulseek"] and shutil.which("sockseek"):
+                for job in await SUPA.rpc("upgrade_candidates", p_id=WORKER_ID, p_limit=2) or []:
+                    if ACTIVE or STOP.is_set():
+                        break
+                    await upgrade_one(job)
+        except Exception as e:  # noqa: BLE001
+            log("upgrade check failed:", e)
+        try:
+            await asyncio.wait_for(STOP.wait(), timeout=1800)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def upgrade_one(job: dict) -> None:
+    jid = job["id"]
+    entry = SERVED.get(jid)
+    r = job.get("result") or {}
+    if not entry or not Path(entry["path"]).exists():
+        await SUPA.rpc("worker_upgrade_result", p_id=WORKER_ID, p_job=jid, p_result={})
+        return
+    cmd = [PYTHON, "-u", str(ROOT / "worker" / "run_job.py"), "--mode", "upgrade", "--query", job["query"],
+           "--artist", r.get("artist") or job.get("artist") or "", "--title", r.get("track") or job.get("title") or "",
+           "--format", job["format"], "--file", entry["path"], "--base-dir", str(Path(entry["path"]).parent)]
+    if r.get("duration"):
+        cmd += ["--duration", str(r["duration"])]
+    log("looking for a better copy of", r.get("track") or job["query"])
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(ROOT), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    out = None
+    try:
+        raw, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
+        for line in raw.decode(errors="replace").splitlines():
+            if line.startswith("@@RESULT "):
+                out = json.loads(line[9:])
+    except asyncio.TimeoutError:
+        proc.kill()
+    if out and out.get("status") == "upgraded" and Path(out["path"]).exists():
+        p = Path(out["path"])
+        entry = {**entry, "path": str(p), "name": f"{r.get('artist')} - {r.get('track')}{p.suffix}" if r.get("artist") else p.name}
+        SERVED.put(jid, entry)
+        if IS_TERMUX and shutil.which("termux-media-scan"):
+            subprocess.Popen(["termux-media-scan", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await SUPA.rpc("worker_upgrade_result", p_id=WORKER_ID, p_job=jid, p_result={
+            "source": out.get("source", "Soulseek"), "ext": p.suffix.lstrip("."), "size_mb": round(p.stat().st_size / 1048576, 2),
+            "lossless_source": p.suffix.lower() == ".flac", "name": entry["name"], "upgraded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        log("better copy found:", entry["name"])
+        event("info", f"Swapped in a better copy of {r.get('track') or job['query']} from Soulseek.")
+    else:
+        await SUPA.rpc("worker_upgrade_result", p_id=WORKER_ID, p_job=jid, p_result={})
 
 
 # ----------------------------------------------------------------------------- local control
@@ -1114,7 +1204,7 @@ async def main() -> None:
     wake_lock(True)
     apply_settings()
     control = serve_control()
-    tasks = [asyncio.create_task(heartbeat())] + [asyncio.create_task(slot(i)) for i in range(max(CAPACITY, 4))]
+    tasks = [asyncio.create_task(heartbeat()), asyncio.create_task(upgrader())] + [asyncio.create_task(slot(i)) for i in range(max(CAPACITY, 4))]
     await STOP.wait()
     log("stopping")
     try:
