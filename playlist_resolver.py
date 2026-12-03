@@ -516,6 +516,8 @@ def extract_generic_ytdlp(url: str):
     """Full-featured yt-dlp extractor capturing all playlist items, titles, video IDs, and durations."""
     import shutil
     ytdlp_cmd = ["yt-dlp"] if shutil.which("yt-dlp") else [sys.executable, "-m", "yt_dlp"]
+    if not shutil.which("deno") and shutil.which("node"):
+        ytdlp_cmd += ["--js-runtimes", "node"]
     cmd = [
         *ytdlp_cmd,
         "--flat-playlist",

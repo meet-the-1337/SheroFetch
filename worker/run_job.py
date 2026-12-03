@@ -174,9 +174,11 @@ def upgrade(a) -> None:
 
     old = Path(a.file)
     have = audio_length(str(old)) or a.duration or 0
+    # Opus is made from a lossless file, so an Opus song is upgraded from a FLAC too.
+    want = "flac" if a.format in ("flac", "opus") else "mp3"
     with tempfile.TemporaryDirectory(dir=str(old.parent)) as tmp:
         got = pipeline.run_sockseek_query(f"{a.artist} {a.title}", Path(tmp), timeout_sec=150,
-                                          prefer_flac=a.format == "flac", audio_format=a.format)
+                                          prefer_flac=want == "flac", audio_format=want)
         if not got or not Path(got).exists():
             print("@@RESULT " + json.dumps({"status": "none"}), flush=True)
             return
@@ -185,11 +187,24 @@ def upgrade(a) -> None:
             print(f"[UPGRADE] Soulseek copy is {new_len:.0f}s, the song is {have:.0f}s: not the same recording.", flush=True)
             print("@@RESULT " + json.dumps({"status": "none"}), flush=True)
             return
+        verdict, _, _ = pipeline.treble_check(Path(got))
+        if (want == "flac" and verdict != "lossless") or (want == "mp3" and verdict == "lossy"):
+            print(f"[UPGRADE] The Soulseek copy failed the lossless check ({verdict}); keeping the current file.", flush=True)
+            print("@@RESULT " + json.dumps({"status": "none"}), flush=True)
+            return
+        source = "Soulseek P2P Network, verified lossless" if want == "flac" else "Soulseek P2P Network, verified 320 kbps"
+        if a.format == "opus":
+            kb = pipeline.opus_kbps()
+            got = pipeline.flac_to_opus(Path(got), kb)
+            if not got:
+                print("@@RESULT " + json.dumps({"status": "none"}), flush=True)
+                return
+            source = f"Soulseek P2P Network, verified lossless (FLAC to Opus {kb} kbps)"
         target = old.with_suffix(Path(got).suffix.lower())
         shutil.move(str(got), str(target))
         if target != old:
             old.unlink(missing_ok=True)
-    print("@@RESULT " + json.dumps({"status": "upgraded", "path": str(target), "source": f"Soulseek P2P ({target.suffix.lstrip('.').upper()})"}), flush=True)
+    print("@@RESULT " + json.dumps({"status": "upgraded", "path": str(target), "source": source}), flush=True)
 
 
 def audio_length(path: str):
@@ -212,9 +227,13 @@ def main() -> None:
     ap.add_argument("--album")
     ap.add_argument("--duration", type=float, default=0.0)
     ap.add_argument("--url")
-    ap.add_argument("--format", default="mp3", choices=["mp3", "flac", "opus"])
+    ap.add_argument("--format", default="mp3", choices=["mp3", "flac", "opus", "opus160", "opus320"])
     ap.add_argument("--base-dir", required=True)
     a = ap.parse_args()
+    # opus / opus160 / opus320: Opus made from a real FLAC at that bitrate (opus = 256 kbps).
+    if a.format.startswith("opus"):
+        os.environ["SHEROFETCH_OPUS_KBPS"] = a.format[4:] or "256"
+        a.format = "opus"
 
     if a.mode == "playlist":
         import playlist_resolver

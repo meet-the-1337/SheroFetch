@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, rpc, emailFor, explainAuthError } from '../lib/supabase.js'
-import { hasBackend, FORMATS, savedFormat, saveFormat, SUPABASE_URL, SUPABASE_KEY } from '../lib/config.js'
+import { hasBackend, FORMATS, FORMAT_CHOICES, OPUS_QUALITIES, savedFormat, saveFormat, SUPABASE_URL, SUPABASE_KEY } from '../lib/config.js'
 import { crayonize } from '../lib/covers.js'
 import { useSession, useJobs, useMachineLinks, useOnline, fileUrl, thumbUrl, machineName, fmtTime, parseLrc, loadLrc, explainFailure } from './data.js'
 import { usePlaylists, PlaylistCard, FailHelp } from './lists.jsx'
 import { Library, Cover, useAutoSave, PLACEHOLDER_ALBUMS } from './library.jsx'
-import { Devices, DeviceChoice, deviceChoiceMade, useMyDevices } from './devices.jsx'
+import { Devices, DeviceChoice, deviceChoiceMade, useMachines } from './devices.jsx'
 import { THEMES, getTheme, setTheme } from '../lib/theme.js'
 import { isNative, apiUrl, siteUrl, localSrc, phoneSongs, readLocalText, outbox, setOutbox, addToOutbox, mirrorMedia, onShare, enableReadyNotes, stopReadyNotes, markSeen, listen, canListen, onAction, updateWidget } from '../lib/native.js'
 import { Guide, Help, welcomed } from './guide.jsx'
@@ -252,9 +252,13 @@ function Shell({ profile }) {
 /* ------------------------------------------------------------------ fetch */
 
 function Fetch({ profile, jobs, incoming, onShareDone, voiceAt, onQueued, onSetup }) {
-  const devices = useMyDevices()
+  const [machines] = useMachines()
+  const devices = machines && machines.filter((m) => m.personal)
   const [asked, setAsked] = useState(deviceChoiceMade)
   const mineOnline = devices?.some((d) => d.online)
+  const onlineMachines = (machines || []).filter((m) => m.online && m.power === 'on')
+  const ssWorking = onlineMachines.find((m) => m.soulseek_status?.state === 'working')
+  const ssBlocked = onlineMachines.filter((m) => m.soulseek_status?.state === 'blocked')
   const [q, setQ] = useState('')
   const [mode, setMode] = useState('song') // 'song' or 'lyrics'
   const [results, setResults] = useState([])
@@ -456,10 +460,18 @@ function Fetch({ profile, jobs, incoming, onShareDone, voiceAt, onQueued, onSetu
       <div className="options">
         <fieldset className="seg">
           <legend>Format</legend>
-          {Object.keys(FORMATS).map((f) => (
-            <label key={f}><input type="radio" name="format" value={f} checked={format === f} onChange={() => { setFormat(f); saveFormat(f) }} /><span>{f.toUpperCase()}</span></label>
+          {FORMAT_CHOICES.map((f) => (
+            <label key={f}><input type="radio" name="format" value={f} checked={format === f || FORMATS[format].family === f} onChange={() => { setFormat(f); saveFormat(f) }} /><span>{f.toUpperCase()}</span></label>
           ))}
         </fieldset>
+        {FORMATS[format].family === 'opus' && (
+          <fieldset className="seg">
+            <legend>Opus quality</legend>
+            {OPUS_QUALITIES.map(([v, l]) => (
+              <label key={v}><input type="radio" name="opusq" value={v} checked={format === v} onChange={() => { setFormat(v); saveFormat(v) }} /><span>{l}</span></label>
+            ))}
+          </fieldset>
+        )}
         {(profile.role === 'owner' || hasDevice) && (
           <fieldset className="seg">
             <legend>Fetch on</legend>
@@ -471,6 +483,17 @@ function Fetch({ profile, jobs, incoming, onShareDone, voiceAt, onQueued, onSetu
         {!hasDevice && devices && profile.role !== 'owner' && <button className="link" type="button" onClick={onSetup}>Fetch on my own device instead</button>}
       </div>
       <p className="help" aria-live="polite">{sendTo === 'mine' && !mineOnline ? 'Your device is offline. Songs wait in the queue until it is back.' : isList ? (sendTo === 'mine' ? 'A playlist. Your device will fetch every song in it.' : 'A playlist. Shero fetches as many songs as today’s limit allows; the rest wait for tomorrow.') : isLink ? 'A link to one song.' : msg || FORMATS[format].note}</p>
+      {onlineMachines.length > 0 && (
+        <p className="help" role="status">
+          {ssWorking
+            ? `● Soulseek connected on ${ssWorking.name} (${ssWorking.soulseek_status.results} results) — real FLAC and 320 kbps rips available.`
+            : ssBlocked.length > 0 && (format === 'flac' || FORMATS[format].family === 'opus')
+              ? `○ Soulseek is blocked on ${ssBlocked.map((m) => m.name).join(' and ')}'s network. FLAC, Opus and 320 MP3 requests will come from YouTube (labelled so) until a machine's network allows Soulseek.`
+              : ssBlocked.length > 0
+                ? `○ Soulseek is blocked on ${ssBlocked.map((m) => m.name).join(' and ')}'s network — songs come from YouTube.`
+                : null}
+        </p>
+      )}
     </section>
   )
 }
@@ -519,7 +542,7 @@ function JobRow({ job }) {
         <span>{job.status === 'running' ? `${job.stage || 'Fetching'} on the ${machineName(job.worker_id)}` : bad ? explainFailure(job).title : STATUS[job.status]}</span>
         {job.status === 'running' && <progress max="100" value={pct} aria-label={`${pct} percent`} />}
       </div>
-      <span className="fmt">{job.format.toUpperCase()}</span>
+      <span className="fmt">{job.format.startsWith('opus') ? `OPUS ${job.format.slice(4) || '256'}` : job.format.toUpperCase()}</span>
       {(job.status === 'queued' || job.status === 'running') && <button className="btn btn--quiet" type="button" onClick={() => rpc('cancel_job', { p_job: job.id })}>Cancel</button>}
       {bad && <button className="btn btn--quiet" type="button" aria-expanded={help} onClick={() => setHelp(!help)}>{help ? 'Hide options' : 'Why, and what to try'}</button>}
       {bad && help && <FailHelp job={job} />}

@@ -169,6 +169,20 @@ export function useAutoSave(jobs, links) {
   }, [jobs, links])
 }
 
+/** What the file really is: a real lossless rip, Opus made from one, or audio converted from YouTube. */
+export function qualityLabel(r = {}, format = '') {
+  const ext = (r.ext || '').toLowerCase()
+  const kbps = format === 'opus160' ? 160 : format === 'opus320' ? 320 : 256
+  if (ext === 'flac') {
+    if (r.lossless_source) return r.verified ? 'FLAC, verified lossless' : 'FLAC, real lossless'
+    if (/unverified/i.test(r.source || '')) return 'FLAC, not verified'
+    return /youtube|transcoded|studio/i.test(r.source || '') ? 'FLAC, from YouTube' : 'FLAC'
+  }
+  if (ext === 'opus') return (r.from_lossless || /FLAC to Opus/i.test(r.source || '')) ? `Opus ${kbps}, from FLAC` : (r.source ? 'Opus, from YouTube' : 'Opus')
+  if (ext === 'mp3') return /soulseek/i.test(r.source || '') ? (/verified 320/i.test(r.source || '') ? 'MP3 320, verified rip' : 'MP3 320, real rip') : (r.source ? 'MP3, from YouTube' : 'MP3')
+  return ext.toUpperCase()
+}
+
 /* ---------------------------------------------------------------- the library */
 
 export function Library({ jobs, state, links, onPlay, playing, profile }) {
@@ -368,7 +382,7 @@ function SongRow({ s, q, links, saving, playing, onPlay, onSave, onChanged }) {
   const more = useRef(null)
   const openPanel = (p) => { setPanel(panel === p ? null : p); if (more.current) more.current.open = false }
   // Second line, as music apps write it: artist, then the genre and the file type.
-  const extra = [tags?.genre, r.ext?.toUpperCase()].filter(Boolean).join(', ')
+  const extra = [tags?.genre, qualityLabel(r, j.format)].filter(Boolean).join(', ')
   return (
     <li className={`row row--song${playing ? ' is-playing' : ''}${local ? ' is-local' : ''}`}>
       <button className="row__cover" type="button" disabled={!src} aria-label={`Check ${r.track}`} title="Play it to check it is the right song" onClick={() => onPlay(local ? { ...j, localSrc: src, localPath: local } : j)}>

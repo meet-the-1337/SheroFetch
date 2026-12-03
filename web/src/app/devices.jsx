@@ -9,6 +9,17 @@ const OS = [
 ]
 const guessOs = () => (/android/i.test(navigator.userAgent) ? 'android' : /windows/i.test(navigator.userAgent) ? 'windows' : 'unix')
 
+function soulseekText(d) {
+  const ss = d.soulseek_status
+  if (!d.soulseek || ss?.state === 'off') return 'Soulseek: off (YouTube only)'
+  if (!d.online) return 'Soulseek: account ready'
+  if (ss?.state === 'working') return `● Soulseek: working (${ss.results ?? 0} results)`
+  if (ss?.state === 'blocked') return '○ Soulseek: blocked by this network — songs come from YouTube'
+  if (ss?.state === 'login_failed') return '○ Soulseek: login failed — check account'
+  if (ss?.state === 'checking') return 'Soulseek: checking…'
+  return 'Soulseek on'
+}
+
 function MachineList({ title, list, refresh, onRemove }) {
   return (
     <>
@@ -21,7 +32,7 @@ function MachineList({ title, list, refresh, onRemove }) {
               <span className="muted small">
                 {powerText(d)}.
                 {d.battery?.pct != null ? ` Battery ${d.battery.pct}%${d.battery.charging ? ', charging' : ''}.` : ''}
-                {` ${d.soulseek ? 'Soulseek on' : 'YouTube only'}. ${d.done} fetched since it started${d.failed ? `, ${d.failed} failed` : ''}.`}
+                {` ${soulseekText(d)}. ${d.done} fetched since it started${d.failed ? `, ${d.failed} failed` : ''}.`}
                 {d.last_seen && !d.online ? ` Last heard ${new Date(d.last_seen).toLocaleString()}.` : ''}
               </span>
             </div>

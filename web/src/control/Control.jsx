@@ -156,9 +156,30 @@ function Spark({ values, label, format }) {
   )
 }
 
+function soulseekLabel(s) {
+  if (!s.sockseek) return 'not installed'
+  if (!s.soulseek_account) return 'no account'
+  const ss = s.soulseek
+  if (!ss) return 'ready'
+  const when = ss.checked_at ? `, ${ago(ss.checked_at)}` : ''
+  if (ss.state === 'working') return `working (${ss.results ?? 0} results${when})`
+  if (ss.state === 'blocked') return `blocked by this network (0 results${when})`
+  if (ss.state === 'login_failed') return `login failed${when}`
+  if (ss.state === 'checking') return 'checking…'
+  return 'off'
+}
+
 function Machine({ w, online, samples, running }) {
   const s = w.stats || {}
+  const [ssMsg, setSsMsg] = useState('')
   const traffic = samples.reduce((a, x) => a + ((x.rx_bps || 0) + (x.tx_bps || 0)) * 60, 0)
+  async function testSoulseek() {
+    setSsMsg('Testing…')
+    try {
+      await rpc('set_machine_settings', { p_id: w.id, p_settings: { ...(s.settings || {}), check_soulseek: Date.now() } })
+      setSsMsg('Check requested; result in ~15 s')
+    } catch (e) { setSsMsg(String(e?.message || e)) }
+  }
   return (
     <article className={`machine ${online ? 'is-ok' : 'is-down'}`} aria-label={w.name}>
       <header><h2>{w.name}</h2><strong>{w.power === 'off' ? (s.asleep ? 'switched off, sleeping' : 'switching off…') : online ? (running.length ? `fetching ${running.length}` : 'hosting, idle') : 'asleep'}</strong>
@@ -179,7 +200,7 @@ function Machine({ w, online, samples, running }) {
         <div><dt>Served</dt><dd>{bytes(s.bytes_served)}</dd></div>
         <div><dt>Supabase latency</dt><dd>{s.latency_ms != null ? `${s.latency_ms} ms` : 'n/a'}</dd></div>
         <div><dt>Tunnel</dt><dd>{s.tunnel || 'n/a'}{s.tunnel_restarts ? `, ${s.tunnel_restarts} restarts` : ''}</dd></div>
-        <div><dt>Soulseek</dt><dd>{s.sockseek ? (s.soulseek_account ? 'ready' : 'no account') : 'not installed'}</dd></div>
+        <div><dt>Soulseek</dt><dd>{soulseekLabel(s)} {online && s.sockseek && s.soulseek_account && <button className="btn btn--quiet" type="button" onClick={testSoulseek}>Test Soulseek now</button>}{ssMsg && <span className="muted small"> {ssMsg}</span>}</dd></div>
         <div><dt>yt-dlp</dt><dd>{s.ytdlp || 'n/a'}</dd></div>
         <div><dt>This run</dt><dd>{s.done ?? 0} done, {s.failed ?? 0} failed</dd></div>
       </dl>

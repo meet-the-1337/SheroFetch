@@ -190,6 +190,10 @@ def get_ytdlp_cmd() -> List[str]:
     """Resolve yt-dlp executable or fallback to python -m yt_dlp."""
     # A download cap set on the machine (Shero Server app); yt-dlp applies it to every download.
     cap = ["--limit-rate", os.environ["SHEROFETCH_LIMIT_RATE"]] if os.environ.get("SHEROFETCH_LIMIT_RATE") else []
+    # YouTube needs a JavaScript runtime for all formats; yt-dlp only looks for deno by default.
+    # Phones (Termux) have node instead.
+    if not shutil.which("deno") and shutil.which("node"):
+        cap += ["--js-runtimes", "node"]
     if shutil.which("yt-dlp"):
         return ["yt-dlp", *cap]
     return [sys.executable, "-m", "yt_dlp", *cap]
@@ -370,6 +374,46 @@ def get_soulseek_credentials(validate: bool = False) -> Tuple[str, str]:
     return u, p
 
 
+class soulseek_turn:
+    """One Soulseek session per machine at a time.
+
+    Every sockseek run logs in with the same account; two at once (a job and the status check, two
+    jobs, an upgrade) make the server kick both. All of them take turns through this lock file,
+    which the worker's status check also uses (non-blocking there)."""
+    PATH = Path.home() / ".config" / "sherofetch" / "soulseek.lock"
+
+    def __init__(self, wait_sec: float = 240.0):
+        self.wait_sec, self.fh = wait_sec, None
+
+    def __enter__(self):
+        try:
+            import fcntl
+        except ImportError:  # Windows: no flock; runs are already one at a time there
+            return self
+        self.PATH.parent.mkdir(parents=True, exist_ok=True)
+        self.fh = open(self.PATH, "a+")
+        deadline = time.time() + self.wait_sec
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() > deadline:
+                    print("  [SOULSEEK] Another Soulseek session is still running; going ahead anyway.")
+                    return self
+                time.sleep(1.0)
+
+    def __exit__(self, *exc):
+        if self.fh:
+            try:
+                import fcntl
+                fcntl.flock(self.fh, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            self.fh.close()
+        return False
+
+
 def run_sockseek_query(
     query_str: str,
     output_dir: Path,
@@ -429,7 +473,10 @@ def run_sockseek_query(
 
     if audio_format.lower() == "flac" or prefer_flac:
         # Strictly require genuine FLAC rips from Soulseek peers
-        cmd.extend(["--format", "flac", "--pref-format", "flac"])
+        # Prefer hi-res (24-bit, up to 192 kHz) when a peer has it; 16-bit CD rips still qualify.
+        # sockseek otherwise ranks anything over 2,500 kbps or 48 kHz lower, i.e. exactly hi-res.
+        cmd.extend(["--format", "flac", "--pref-format", "flac", "--pref-min-bitdepth", "24",
+                    "--pref-max-bitrate", "10000", "--pref-max-samplerate", "192000"])
     elif audio_format.lower() == "mp3":
         # Only genuine 320kbps rips, never a 128kbps copy that would sound worse than YouTube
         cmd.extend(["--format", "mp3", "--pref-format", "mp3", "--min-bitrate", "320"])
@@ -440,7 +487,8 @@ def run_sockseek_query(
 
     kwargs = get_subprocess_kwargs()
     try:
-        proc = subprocess.run(cmd, timeout=timeout_sec, **kwargs)
+        with soulseek_turn():
+            proc = subprocess.run(cmd, timeout=timeout_sec, **kwargs)
         out = (proc.stdout or "") + (proc.stderr or "")
         if "INVALIDPASS" in out or "rejected login attempt" in out:
             print(f"  [SOULSEEK] Server rejected login for user '{u}': INVALID PASSWORD.")
@@ -773,6 +821,76 @@ def mp3_kbps(path: Path) -> Optional[int]:
         return None
 
 
+def _band_rms(path: Path, af: str) -> float:
+    """RMS level (dB) of 90 s from the middle of a song after a filter chain; -200 when silent."""
+    cmd = [get_ffmpeg_path(), "-v", "info", "-nostats", "-ss", "30", "-t", "90", "-i", str(path),
+           "-map", "0:a:0", "-ac", "1", "-af", "afade=t=in:d=1,afade=t=out:st=89:d=1," + af + ",astats=measure_overall=RMS_level:measure_perchannel=0",
+           "-f", "null", "-"]
+    try:
+        out = subprocess.run(cmd, timeout=180, **get_subprocess_kwargs()).stderr
+    except Exception:
+        return 0.0  # could not measure: never reject a file because the check itself failed
+    m = re.findall(r"RMS level dB:\s*(-?[\d.]+|-inf)", out)
+    return float(m[-1]) if m and m[-1] != "-inf" else -200.0
+
+
+def treble_check(path: Path) -> Tuple[str, float, float]:
+    """Is the sound really full-range, or was it made from a lossy file?
+
+    Lossy encoders cut the treble at a fixed ceiling (~16 kHz at 128 kbps, ~20 kHz at 320 kbps);
+    converting them to FLAC cannot bring it back. Measured against the 1-4 kHz band:
+      'lossless'  sound above both 19.5 and 20.5 kHz (real CD or better)
+      'mp3_320'   sound up to ~20 kHz only (a 320 kbps-class source)
+      'lossy'     nothing above ~19.5 kHz (a 256 kbps or lower source)
+    Calibrated on real Soulseek FLACs (-44/-63 dB at 19.5 kHz), a real 320 MP3 (-58 / -82 dB at
+    20.5 kHz) and fakes made from YouTube and 128 kbps MP3 (-97 to -104 dB)."""
+    ref = _band_rms(path, "highpass=f=1000,lowpass=f=4000")
+    if ref == 0.0 or ref <= -120:
+        return "lossless", 0.0, 0.0  # unmeasurable or silent: give it the benefit of the doubt
+    hp = lambda f: ",".join([f"highpass=f={f}"] * 6)
+    b195 = round(_band_rms(path, hp(19500)) - ref, 1)
+    b205 = round(_band_rms(path, hp(20500)) - ref, 1)
+    if b195 <= -80:
+        verdict = "lossy"
+    elif b205 <= -78:
+        verdict = "mp3_320"
+    else:
+        verdict = "lossless"
+    print(f"  [VERIFY] Treble vs mid-range: {b195} dB at 19.5 kHz, {b205} dB at 20.5 kHz -> {verdict}")
+    return verdict, b195, b205
+
+
+def opus_kbps() -> int:
+    """Bitrate for Opus made from a lossless source (160, 256 or 320; set per job by run_job.py)."""
+    try:
+        k = int(os.environ.get("SHEROFETCH_OPUS_KBPS", "256"))
+    except ValueError:
+        k = 256
+    return k if k in (160, 256, 320) else 256
+
+
+def flac_to_opus(src: Path, kbps: int) -> Optional[Path]:
+    """Encodes a real lossless file to Opus once, at the chosen bitrate, from the full-quality
+    source (never from YouTube audio). Opus is transparent to most listeners from about 160 kbps;
+    256 and 320 leave headroom. The lossless original is removed after a good encode."""
+    dst = src.with_suffix(".opus")
+    cmd = [get_ffmpeg_path(), "-v", "error", "-y", "-i", str(src), "-map", "0:a:0",
+           "-c:a", "libopus", "-b:a", f"{kbps}k", "-vbr", "on", "-compression_level", "10",
+           "-application", "audio", "-map_metadata", "0", str(dst)]
+    try:
+        subprocess.run(cmd, check=True, timeout=600, **get_subprocess_kwargs())
+    except Exception as e:
+        print(f"  [OPUS] Encoding to Opus failed: {e}")
+        dst.unlink(missing_ok=True)
+        return None
+    if not dst.exists() or dst.stat().st_size < 1024 * 50:
+        dst.unlink(missing_ok=True)
+        return None
+    src.unlink(missing_ok=True)
+    print(f"  [OPUS] Encoded the lossless file to Opus {kbps} kbps: '{dst.name}'")
+    return dst
+
+
 def download_waterfall_pipeline(
     artist: str,
     track: str,
@@ -789,16 +907,18 @@ def download_waterfall_pipeline(
 ) -> Tuple[Optional[Path], str, str, str, bool]:
     """
     Authoritative 4-Tier Waterfall Pipeline:
-    Tier 1 (Green): Soulseek P2P Lossless FLAC (1411kbps+)
-    Tier 2 (Yellow): Transcoded Studio FLAC (Master Audio -> FLAC via ffmpeg)
-    Tier 3 (Red): High-Quality Studio Audio (320kbps MP3 / 256kbps M4A)
-    Tier 4 (White): Standard Audio Stream Fallback
+    Tier 1 (Green): Soulseek FLAC or 320 kbps MP3 that passes treble_check (real lossless / real 320)
+    Tier 2 (Yellow): YouTube audio converted to FLAC (NOT lossless; labelled so)
+    Tier 3 (Red): YouTube audio as MP3 or YouTube's own Opus
+    Tier 4 (White): any YouTube audio (last fallback)
     Returns: (file_path, tier, tier_label, how, retried)
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     clean_t = normalize_text(track)
     retried = False
     is_flac = preferred_format.lower() == "flac"
+    # Opus is made from a real lossless file when Soulseek has one; YouTube's own Opus is the fallback.
+    wants_opus = preferred_format.lower() == "opus"
 
     # =========================================================================
     # UNIVERSAL 12-LAYER TITANIUM VERIFIER & AUTHENTIC CARTOON ENGINE
@@ -808,7 +928,7 @@ def download_waterfall_pipeline(
         is_cartoon = titanium_verifier.is_cartoon_or_tv(f"{artist} {clean_t}")
         is_opus = preferred_format.lower() == "opus"
 
-        if is_cartoon or is_opus:
+        if is_cartoon:
             print(f"  [TITANIUM ENGINE] Universal 12-Layer Verification engaged (Cartoon: {is_cartoon}, Format: {preferred_format.upper()})...")
             tit_res = titanium_verifier.acquire_titanium_track(
                 artist=artist,
@@ -832,7 +952,7 @@ def download_waterfall_pipeline(
     # TIER 1: 🟢 Green Dot — True Lossless P2P FLAC (Soulseek / sockseek)
     # =========================================================================
     # MP3 requests also ask Soulseek first, but only keep genuine 320kbps CD rips.
-    p2p_fmt = "flac" if is_flac else ("mp3" if preferred_format.lower() == "mp3" else None)
+    p2p_fmt = "flac" if (is_flac or wants_opus) else ("mp3" if preferred_format.lower() == "mp3" else None)
     if p2p_fmt and not force_sockseek_fail:
         # Smart P2P Query Formulator to maximize Tier 1 Green Dot FLAC discovery:
         # 1. Strip remaster/deluxe/anniversary version tags that peers never use
@@ -893,6 +1013,7 @@ def download_waterfall_pipeline(
             if not u_check:
                 print("  [TIER 1 - GREEN] Soulseek credentials not configured or failed verification. Fast-falling back to Tier 2 Studio Master...")
             else:
+                held = None  # a FLAC that seems made from a 320 kbps MP3, used only if nothing better turns up
                 for v_idx, var_query in enumerate(variations, start=1):
                     u_active, _ = get_soulseek_credentials(validate=False)
                     if not u_active:
@@ -905,8 +1026,8 @@ def download_waterfall_pipeline(
                         cand = run_sockseek_query(
                             var_query,
                             output_dir,
-                            timeout_sec=90 if is_flac else 45,
-                            prefer_flac=is_flac,
+                            timeout_sec=90 if (is_flac or wants_opus) else 45,
+                            prefer_flac=is_flac or wants_opus,
                             audio_format=p2p_fmt,
                             worker_id=worker_id,
                             slsk_user=slsk_user,
@@ -919,17 +1040,52 @@ def download_waterfall_pipeline(
                             is_valid = False
                             print(f"  [TIER 1] Soulseek copy is {mp3_kbps(cand)}kbps, below 320kbps. Skipping it.")
                         if is_valid:
+                            verdict, _, _ = treble_check(cand)
+                            if p2p_fmt == "flac" and verdict != "lossless":
+                                if verdict == "mp3_320" and held is None:
+                                    held = cand.rename(cand.with_name("held_" + cand.name))
+                                    print("  [VERIFY] This FLAC looks made from a 320 kbps MP3. Keeping it aside and looking for a real one.")
+                                else:
+                                    cand.unlink(missing_ok=True)
+                                    print("  [VERIFY] Fake FLAC (made from lossy audio). Discarded.")
+                                retried = True
+                                continue
+                            if p2p_fmt == "mp3" and verdict == "lossy":
+                                cand.unlink(missing_ok=True)
+                                print("  [VERIFY] Not a real 320 kbps MP3 (treble cut below 19.5 kHz). Discarded.")
+                                retried = True
+                                continue
+                            if wants_opus:
+                                kb = opus_kbps()
+                                opus_file = flac_to_opus(cand, kb)
+                                if opus_file:
+                                    return opus_file, "green", f"Opus {kb} kbps from a verified lossless FLAC", f"Soulseek P2P Network, verified lossless (FLAC to Opus {kb} kbps)", retried
+                                cand.unlink(missing_ok=True)
+                                retried = True
+                                continue
                             if is_flac:
-                                print(f"  [TIER 1 - GREEN] SUCCESS: Bit-perfect FLAC acquired via Soulseek P2P! '{cand.name}'")
-                                return cand, "green", "Lossless P2P FLAC (1411kbps+)", "Soulseek P2P Network", retried
-                            print(f"  [TIER 1] SUCCESS: 320kbps MP3 rip acquired via Soulseek P2P! '{cand.name}'")
-                            return cand, "red", "320kbps P2P MP3 rip", "Soulseek P2P Network", retried
+                                print(f"  [TIER 1 - GREEN] SUCCESS: verified lossless FLAC from Soulseek: '{cand.name}'")
+                                if held is not None:
+                                    held.unlink(missing_ok=True)
+                                return cand, "green", "Lossless FLAC, verified", "Soulseek P2P Network, verified lossless", retried
+                            print(f"  [TIER 1] SUCCESS: verified 320kbps MP3 rip from Soulseek: '{cand.name}'")
+                            return cand, "red", "320 kbps MP3 rip, verified", "Soulseek P2P Network, verified 320 kbps", retried
                         else:
                             cand.unlink(missing_ok=True)
                             retried = True
+                if held is not None and held.exists():
+                    final = held.rename(held.with_name(held.name[len("held_"):]))
+                    if wants_opus:
+                        kb = opus_kbps()
+                        opus_file = flac_to_opus(final, kb)
+                        if opus_file:
+                            return opus_file, "green", f"Opus {kb} kbps from a FLAC that could not be verified", f"Soulseek P2P Network, unverified (FLAC to Opus {kb} kbps)", retried
+                    else:
+                        print("  [VERIFY] No verified FLAC found; using the FLAC that seems made from a 320 kbps MP3, labelled unverified.")
+                        return final, "yellow", "FLAC from Soulseek, not verified lossless", "Soulseek P2P Network, unverified (likely from a 320 kbps MP3)", retried
 
     # =========================================================================
-    # TIER 2: 🟢 Green Dot — Lossless Studio Master FLAC (Master Audio -> ffmpeg)
+    # TIER 2: YouTube audio converted to FLAC (fallback; NOT lossless, labelled as such)
     # =========================================================================
     if is_flac:
         print(f"  [TIER 2 - GREEN] Soulseek P2P queued/unavailable. Transcoding studio master audio to Lossless FLAC: '{artist} - {clean_t}'...")
@@ -937,8 +1093,8 @@ def download_waterfall_pipeline(
         if flac_cand and flac_cand.exists():
             is_valid, reason, _ = validate_audio_file(flac_cand, artist, clean_t, expected_duration, expected_format="flac")
             if is_valid:
-                print(f"  [TIER 2 - GREEN] SUCCESS: Studio stream transcoded to Lossless FLAC! '{flac_cand.name}'")
-                return flac_cand, "green", "Lossless Studio Master FLAC (1411kbps+)", "Master Audio Transcoded to Lossless FLAC (ffmpeg)", retried
+                print(f"  [TIER 2] YouTube audio converted to FLAC (not lossless): '{flac_cand.name}'")
+                return flac_cand, "yellow", "FLAC made from YouTube audio (not lossless)", "YouTube audio converted to FLAC (not lossless)", retried
             else:
                 flac_cand.unlink(missing_ok=True)
                 retried = True
@@ -953,9 +1109,9 @@ def download_waterfall_pipeline(
         is_valid, reason, _ = validate_audio_file(hq_cand, artist, clean_t, expected_duration, expected_format=fmt_tier3 if is_flac else None)
         if is_valid:
             print(f"  [TIER 3] SUCCESS: High quality audio acquired! '{hq_cand.name}'")
-            tier_code = "green" if is_flac else "red"
-            tier_label = "Lossless Studio FLAC (1411kbps+)" if is_flac else ("High Quality Opus (native stream)" if fmt_tier3 == "opus" else "High Quality Audio (320kbps)")
-            return hq_cand, tier_code, tier_label, "Studio High-Bitrate Master Stream", retried
+            tier_code = "yellow" if is_flac else "red"
+            tier_label = "FLAC made from YouTube audio (not lossless)" if is_flac else ("YouTube's own Opus stream (no lossless source found)" if fmt_tier3 == "opus" else "MP3 made from YouTube audio")
+            return hq_cand, tier_code, tier_label, "YouTube audio stream", retried
         else:
             hq_cand.unlink(missing_ok=True)
             retried = True
@@ -968,9 +1124,9 @@ def download_waterfall_pipeline(
     fb_cand = run_fallback_any_audio(artist, clean_t, output_dir, direct_url=exact_url, audio_format=fmt_tier4)
     if fb_cand and fb_cand.exists():
         print(f"  [TIER 4] SUCCESS: Fallback audio acquired! '{fb_cand.name}'")
-        tier_code = "green" if is_flac else "white"
-        tier_label = "Lossless Studio FLAC" if is_flac else "Standard Audio Fallback"
-        return fb_cand, tier_code, tier_label, "Standard Audio Stream Fallback", retried
+        tier_code = "yellow" if is_flac else "white"
+        tier_label = "FLAC made from YouTube audio (not lossless)" if is_flac else "YouTube audio (fallback)"
+        return fb_cand, tier_code, tier_label, "YouTube audio stream (fallback)", retried
 
     return None, "none", "Download Failed", "No Available Sources", retried
 
@@ -1574,6 +1730,132 @@ CANONICAL_ARTIST_GENRES = {
 }
 
 
+PLACEHOLDER_ALBUMS = {"official studio release", "unknown album", "", "single / official release", "official studio album"}
+COMPILATION_RE = re.compile(r"\b(hits?|greatest|best of|collection|essentials?|vibes|rewind|top \d+|playlist|mix(tape)?|party|"
+                            r"love songs|now that|anthems|chartbusters|jukebox|non-?stop|mashup|\d{4} (songs|hits))\b", re.I)
+
+
+def _norm(x: str) -> str:
+    x = re.sub(r"\((from|feat|ft|with)[^)]*\)|\[[^\]]*\]", "", (x or "").lower())
+    return re.sub(r"[^a-z0-9\u0900-\u097f]+", " ", x).strip()
+
+
+def _musicbrainz_release(artist: str, track: str, duration: float = 0.0) -> Optional[Dict[str, str]]:
+    """Earliest official studio album holding this recording, from MusicBrainz.
+
+    Two-pass: first query excludes Live and Compilation secondary types so the studio
+    recording floats to the top; falls back to unrestricted if that finds nothing.
+    Soundtracks rank below plain studio albums.
+    """
+    title = re.sub(r"\s*[(\[].*?[)\]]", "", track).strip() or track
+    lead = re.split(r",|&| feat\.? | ft\.? | x ", artist or "", flags=re.I)[0].strip()
+    t_n, a_n = _norm(title), _norm(lead)
+
+    def _score_releases(recs):
+        best = None
+        for rec in recs:
+            if _norm(rec.get("title", "")) != t_n:
+                continue
+            credit = " ".join(_norm(c.get("name", "")) for c in rec.get("artist-credit", []) if isinstance(c, dict))
+            if a_n and a_n not in credit:
+                continue
+            if duration and rec.get("length") and abs(rec["length"] / 1000 - duration) > 8:
+                continue
+            if re.search(r"live|remix|acoustic|demo|version|edit", rec.get("disambiguation", ""), re.I):
+                continue
+            for rel in rec.get("releases", []):
+                rg = rel.get("release-group", {})
+                sec = set(rg.get("secondary-types") or [])
+                is_soundtrack = "Soundtrack" in sec
+                remaining_sec = sec - {"Soundtrack"}
+                if rel.get("status") != "Official" or remaining_sec or not rel.get("date"):
+                    continue
+                ptype = rg.get("primary-type")
+                rg_title = rg.get("title") or rel.get("title") or ""
+                # Skip albums whose title itself signals live/non-studio content
+                if re.search(r"\blive\b|symphon|unplugged|orchestral|acoustic\b|concert|tour\b",
+                             rg_title, re.I):
+                    continue
+                # Soundtracks rank after regular albums so a studio album always wins
+                rank = (0 if (ptype == "Album" and not is_soundtrack)
+                        else 1 if ptype == "Album"
+                        else 2 if ptype == "EP"
+                        else 3 if ptype == "Single"
+                        else 4)
+                key = (rank, rel["date"][:4])
+                if best is None or key < best[0]:
+                    best = (key, {"album": rg.get("title") or rel.get("title"),
+                                  "year": rel["date"][:4], "single": ptype == "Single",
+                                  "soundtrack": is_soundtrack})
+        return best
+
+    base_q = f'recording:"{title}" AND artist:"{lead}"'
+    for q_suffix in [" NOT secondarytype:Live NOT secondarytype:Compilation", ""]:
+        try:
+            r = requests.get("https://musicbrainz.org/ws/2/recording",
+                             params={"query": base_q + q_suffix, "fmt": "json", "limit": 40},
+                             headers={"User-Agent": "SheroFetch/3.6 (https://github.com/meet-the-1337/SheroFetch)"},
+                             timeout=8)
+            recs = r.json().get("recordings", []) if r.ok else []
+        except Exception:
+            return None
+        best = _score_releases(recs)
+        if best:
+            return best[1]
+    return None
+
+
+def lookup_release(artist: str, track: str, duration: float = 0.0) -> Optional[Dict[str, str]]:
+    """The song's real album and original year from iTunes (US and India stores).
+
+    Among results whose artist, title and length match, the earliest release that is not a
+    compilation ("Hits", "Vibes", "Rewind 2023"...) wins, which is almost always the original album
+    or soundtrack. Returns None when nothing trustworthy matches."""
+    a_n, t_n = _norm(artist).split(" ")[0] if artist else "", _norm(track)
+    if not t_n:
+        return None
+    mb = _musicbrainz_release(artist, track, duration)
+    # Return MB immediately only for studio albums; if it found a soundtrack, keep it as
+    # a fallback and let iTunes try first (a studio album on iTunes wins the soundtrack).
+    mb_is_studio_album = mb and not mb.get("single") and not mb.get("soundtrack")
+    if mb_is_studio_album:
+        print(f"[META] Release: '{mb['album']}' ({mb['year']}) from MusicBrainz")
+        return {**mb, "src": "musicbrainz"}
+    best = None
+    for country in ("US", "IN"):
+        try:
+            q = requests.utils.quote(f"{artist} {re.sub(r'[(].*?[)]', '', track)}".strip())
+            res = requests.get(f"https://itunes.apple.com/search?term={q}&entity=song&limit=25&country={country}", timeout=6).json()
+        except Exception:
+            continue
+        for it in res.get("results", []):
+            name, coll, date = it.get("trackName", ""), it.get("collectionName", ""), it.get("releaseDate", "")
+            if not coll or not date or COMPILATION_RE.search(coll):
+                continue
+            if a_n and a_n not in _norm(it.get("artistName", "")) and a_n not in _norm(it.get("collectionArtistName", "")):
+                continue
+            n = _norm(name)
+            if not (n == t_n or n.startswith(t_n) or t_n.startswith(n)):
+                continue
+            ms = it.get("trackTimeMillis") or 0
+            if duration and ms and abs(ms / 1000 - duration) > 8:
+                continue
+            album = re.sub(r"\s*-\s*(single|ep)$", "", coll, flags=re.I).strip()
+            cand = {"album": album, "year": date[:4], "single": bool(re.search(r"-\s*single$", coll, re.I))}
+            # an album beats a single from the same year; otherwise the earliest release wins
+            key = (date[:4], cand["single"])
+            if best is None or key < best[0]:
+                best = (key, cand)
+    if best:
+        print(f"[META] Release: '{best[1]['album']}' ({best[1]['year']}) from iTunes")
+        return {**best[1], "src": "itunes"}
+    # iTunes found nothing; use the MB soundtrack as a last resort
+    if mb:
+        print(f"[META] Release: '{mb['album']}' ({mb['year']}) from MusicBrainz (soundtrack)")
+        return {**mb, "src": "musicbrainz"}
+    return None
+
+
 def fetch_extended_track_metadata(artist: str, track: str, album: str = "") -> Dict[str, Any]:
     """Fetch Genre, Composer, Album Artist, Track Number from iTunes and taxonomy knowledge base."""
     meta = {
@@ -1667,7 +1949,8 @@ def embed_tags_into_audio(
             audio.tags.add(TPE1(encoding=3, text=artist))
             audio.tags.add(TPE2(encoding=3, text=album_artist or artist))
             audio.tags.add(TALB(encoding=3, text=album))
-            audio.tags.add(TDRC(encoding=3, text=year))
+            if year:
+                audio.tags.add(TDRC(encoding=3, text=year))
             if genre:
                 audio.tags.add(TCON(encoding=3, text=genre))
             if composer:
@@ -1694,7 +1977,8 @@ def embed_tags_into_audio(
             audio["ARTIST"] = artist
             audio["ALBUMARTIST"] = album_artist or artist
             audio["ALBUM"] = album
-            audio["DATE"] = year
+            if year:
+                audio["DATE"] = year
             if genre:
                 audio["GENRE"] = genre
             if composer:
@@ -1724,7 +2008,8 @@ def embed_tags_into_audio(
             audio["\xa9ART"] = [artist]
             audio["aART"] = [album_artist or artist]
             audio["\xa9alb"] = [album]
-            audio["\xa9day"] = [year]
+            if year:
+                audio["\xa9day"] = [year]
             if genre:
                 audio["\xa9gen"] = [genre]
             if composer:
@@ -1748,7 +2033,8 @@ def embed_tags_into_audio(
                 audio["artist"] = [artist]
                 audio["albumartist"] = [album_artist or artist]
                 audio["album"] = [album]
-                audio["date"] = [year]
+                if year:
+                    audio["date"] = [year]
                 if genre:
                     audio["genre"] = [genre]
                 if composer:
@@ -2716,6 +3002,32 @@ def process_song(
     elif not canonical_album or not str(canonical_album).strip() or canonical_album == "Unknown Album":
         canonical_album = "Official Studio Release"
 
+    # The real album and original year, instead of "Official Studio Release" / this year / a
+    # compilation that search happened to return. A playlist's own folder name is left alone.
+    year_from_clock = str(canonical_year) == str(time.localtime().tm_year)
+    album_is_guess = str(canonical_album).strip().lower() in PLACEHOLDER_ALBUMS or bool(COMPILATION_RE.search(str(canonical_album)))
+    # Search results often carry a compilation's name ("The Vienna Berlin Music Club (Vol. 2)"), so
+    # MusicBrainz's original album always wins when it has one; iTunes only fills real gaps.
+    if not override_album and not (playlist_name and canonical_album == playlist_name.strip()):
+        rel = lookup_release(canonical_artist, track, exp_dur)
+        if rel and rel.get("src") == "musicbrainz":
+            album_is_guess = True
+        film = re.search(r"\(From\s+[\"'“]?([^\"'”)]+)[\"'”]?\)", track or "", re.I)
+        if not rel and film and album_is_guess:
+            rel = {"album": film.group(1).strip(), "year": str(canonical_year)}  # a film song: its album is the film
+            print(f"[META] Release: '{rel['album']}' (from the title)")
+        if rel:
+            if album_is_guess:
+                canonical_album = rel["album"]
+            if year_from_clock or album_is_guess:
+                canonical_year = rel["year"]
+        else:
+            # Nothing trustworthy anywhere: say so instead of inventing an album and this year.
+            if str(canonical_album).strip().lower() in PLACEHOLDER_ALBUMS:
+                canonical_album = "Unknown Album"
+            if year_from_clock:
+                canonical_year = ""
+
     # Step 2: In-memory asset pre-fetching (cover art & synced lyrics)
     cover_bytes, (cw, ch) = fetch_cover_image(
         release_mbid=release_mbid,
@@ -2770,6 +3082,11 @@ def process_song(
                 old.unlink()
             except OSError:
                 pass
+        existing_file = None
+    # A copy in another format is not what was asked for (an MP3 request must not hand back a
+    # 45 MB FLAC, an Opus request must not hand back an MP3). FLAC requests keep their upgrade path.
+    if (existing_file and existing_file.suffix.lower() != ext and preferred_format.lower() != "flac"):
+        print(f"[FORMAT] '{existing_file.name}' is {existing_file.suffix.upper()}, but {preferred_format.upper()} was asked for. Fetching that instead.")
         existing_file = None
 
     existing_tier, existing_rank = ("none", 0)

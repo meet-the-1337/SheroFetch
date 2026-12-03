@@ -587,7 +587,7 @@ async def run_job(job: dict) -> None:
     env = dict(os.environ, PYTHONUNBUFFERED="1", SHEROFETCH_MUSIC_DIR=str(base), SHEROFETCH_NO_REPORTS="1")
     if st["limit_kbps"]:
         env["SHEROFETCH_LIMIT_RATE"] = f"{st['limit_kbps']}K"
-    if not st["soulseek"]:
+    if not st["soulseek"] or SOULSEEK_STATUS["state"] in ("blocked", "login_failed"):
         env["SHEROFETCH_NO_SOULSEEK"] = "1"
     # For links to reels (Instagram, TikTok...): the song is recognised by the site's /api/identify.
     try:
@@ -684,7 +684,11 @@ async def run_job(job: dict) -> None:
     payload = {
         "artist": artist, "track": track, "album": result.get("album"), "year": result.get("year"),
         "duration": result.get("duration"), "size_mb": result.get("file_size_mb") or round(path.stat().st_size / 1048576, 1),
-        "ext": path.suffix.lstrip("."), "source": source, "lossless_source": "soulseek" in source.lower() and path.suffix.lower() == ".flac",
+        "ext": path.suffix.lstrip("."), "source": source, # Real lossless only when it came from Soulseek and passed the treble check (see treble_check).
+        "lossless_source": "soulseek" in source.lower() and "unverified" not in source.lower() and path.suffix.lower() == ".flac",
+        # Opus encoded here from a verified Soulseek FLAC (not YouTube's own lossy stream)
+        "from_lossless": "soulseek" in source.lower() and "unverified" not in source.lower() and path.suffix.lower() == ".opus",
+        "verified": "verified" in source.lower() and "unverified" not in source.lower(),
         "file": link("f", jid), "cover": link("c", jid) if cover.exists() else None, "name": name,
         "saved_to": "library" if owner else "cache",
         # other uploads that matched, for "Wrong song? Pick another" (not the one that was used)
@@ -750,6 +754,7 @@ def settings() -> dict:
 
 def save_settings(changes: dict) -> dict:
     cur = settings()
+    prev_ss = cur["soulseek"]
     for k, v in changes.items():
         if k not in DEFAULTS:
             continue
@@ -766,7 +771,170 @@ def save_settings(changes: dict) -> dict:
     tmp.write_text(json.dumps(cur, indent=1))
     tmp.replace(SETTINGS_FILE)
     apply_settings()
+    if cur["soulseek"] != prev_ss and SOULSEEK_PROBE_EVENT and LOOP:
+        LOOP.call_soon_threadsafe(SOULSEEK_PROBE_EVENT.set)
     return cur
+
+
+SOULSEEK_STATUS: dict = {
+    "state": "checking",
+    "results": 0,
+    "network": "",
+    "checked_at": None,
+}
+SOULSEEK_PROBE_EVENT: asyncio.Event | None = None
+_SOULSEEK_LOCK: asyncio.Lock | None = None
+_LAST_CHECK_REQ: object = None
+
+
+def network_signature() -> str:
+    """Fast local outbound IP signature to detect Wi-Fi / mobile data switches."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("1.1.1.1", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return "offline"
+    finally:
+        s.close()
+
+
+async def probe_soulseek(reason: str = "scheduled") -> dict:
+    """Probe whether Soulseek P2P search returns results on the current network."""
+    global _SOULSEEK_LOCK
+    if _SOULSEEK_LOCK is None:
+        _SOULSEEK_LOCK = asyncio.Lock()
+    async with _SOULSEEK_LOCK:
+        st = settings()
+        net = network_signature()
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        sockseek_bin = shutil.which("sockseek")
+        has_conf = (HOME / ".config" / "sockseek" / "sockseek.conf").exists()
+        if not st["soulseek"] or not sockseek_bin or not has_conf:
+            SOULSEEK_STATUS.update({"state": "off", "results": 0, "network": net, "checked_at": now_iso})
+            return dict(SOULSEEK_STATUS)
+        if net == "offline":
+            SOULSEEK_STATUS.update({"state": "blocked", "results": 0, "network": net, "checked_at": now_iso})
+            return dict(SOULSEEK_STATUS)
+
+        prev_state = SOULSEEK_STATUS["state"]
+        SOULSEEK_STATUS["state"] = "checking"
+        cmd = [
+            sockseek_bin, "Coldplay Yellow", "-s", "--print", "json-all",
+            "--search-timeout", "12000", "--no-progress", "--listen-port", "50090",
+        ]
+        state, count = "blocked", 0
+        # Take turns with jobs: the same Soulseek account logging in twice gets both kicked.
+        lockfh = None
+        try:
+            import fcntl
+            lp = HOME / ".config" / "sherofetch" / "soulseek.lock"
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lockfh = open(lp, "a+")
+            for _ in range(150):
+                try:
+                    fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    await asyncio.sleep(2)
+        except ImportError:
+            pass
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=28)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                out_b, err_b = b"", b"timeout"
+            out = out_b.decode(errors="replace")
+            err = err_b.decode(errors="replace")
+            combined = f"{out}\n{err}"
+            if re.search(r"invalid\s+password|login\s+failed|authentication\s+failed|rejected", combined, re.I):
+                state = "login_failed"
+            else:
+                parsed = False
+                peers = 0
+                for line in out.splitlines():
+                    s = line.strip()
+                    if s.startswith("["):
+                        try:
+                            arr = json.loads(s)
+                            if isinstance(arr, list):
+                                count = len(arr)
+                                peers = len({
+                                    (x.get("User") or {}).get("Username")
+                                    for x in arr
+                                    if isinstance(x, dict) and (x.get("User") or {}).get("Username")
+                                })
+                                parsed = True
+                                break
+                        except ValueError:
+                            pass
+                if not parsed:
+                    count = max(out.count("slsk://"), out.count('"filename"'))
+                    state = "working" if count >= 10 else "blocked"
+                else:
+                    state = "working" if (peers >= 3 or count >= 15) else "blocked"
+        except Exception as e:  # noqa: BLE001
+            log("soulseek probe error:", e)
+            state, count = "blocked", 0
+        finally:
+            if lockfh:
+                try:
+                    import fcntl
+                    fcntl.flock(lockfh, fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                lockfh.close()
+
+        SOULSEEK_STATUS.update({"state": state, "results": count, "network": net, "checked_at": now_iso})
+        log(f"soulseek probe ({reason}, net={net}): {state} ({count} results)")
+        if state != prev_state and prev_state != "checking":
+            if state == "working":
+                event("info", f"Soulseek is working on {WORKER_NAME} ({count} results).")
+            elif state == "blocked":
+                event("warn", f"Soulseek is blocked on {WORKER_NAME}'s network; using YouTube until the network changes.")
+            elif state == "login_failed":
+                event("warn", f"Soulseek login failed on {WORKER_NAME}; check ~/.config/sockseek/sockseek.conf.")
+        return dict(SOULSEEK_STATUS)
+
+
+async def soulseek_monitor() -> None:
+    """Probe Soulseek at startup, on network switches, on demand, and every 30 minutes."""
+    await asyncio.sleep(3)
+    last_net = network_signature()
+    last_probe = 0.0
+    reason = "startup"
+    while not STOP.is_set():
+        st = settings()
+        now = time.time()
+        net = network_signature()
+        forced = bool(SOULSEEK_PROBE_EVENT and SOULSEEK_PROBE_EVENT.is_set())
+        if forced and SOULSEEK_PROBE_EVENT:
+            SOULSEEK_PROBE_EVENT.clear()
+            reason = "manual"
+        elif net != last_net:
+            last_net = net
+            reason = "network_change"
+        if POWER[0] != "off" and not st["paused"]:
+            if forced or reason == "network_change" or (now - last_probe >= 1800) or last_probe == 0.0:
+                await probe_soulseek(reason)
+                last_probe = time.time()
+                last_net = SOULSEEK_STATUS["network"]
+                reason = "scheduled"
+        if SOULSEEK_PROBE_EVENT:
+            try:
+                await asyncio.wait_for(SOULSEEK_PROBE_EVENT.wait(), timeout=30)
+            except asyncio.TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(30)
 
 
 _wifi = {"at": 0.0, "on": True}
@@ -950,6 +1118,7 @@ async def heartbeat() -> None:
                 "started_at": VITALS.started, "uptime_s": round(time.time() - VITALS.started), "host": platform.node(),
                 "os": "Android (Termux)" if IS_TERMUX else f"{platform.system()} {platform.release()}", "python": platform.python_version(),
                 "ytdlp": VITALS.ytdlp, "sockseek": bool(shutil.which("sockseek")), "soulseek_account": (HOME / ".config" / "sockseek" / "sockseek.conf").exists(),
+                "soulseek": dict(SOULSEEK_STATUS),
                 "tunnel_mode": "named" if TUN and TUN.named else ("quick" if TUN else "off"),
                 "tunnel": "off" if not TUN or not tunnel_wanted() else ("up" if tunnel_ok else ("checking" if url and tunnel_ok is None else "down")), "tunnel_restarts": TUN.restarts if TUN else 0,
                 "waiting": why_waiting(), "settings": settings(),
@@ -1007,6 +1176,7 @@ REV_FILE = STATE_DIR / "settings_rev"
 
 async def pull_settings() -> None:
     """The owner can change a machine's limits in the Control Room; apply them once per change."""
+    global _LAST_CHECK_REQ
     got = await SUPA.rpc("worker_settings", p_id=WORKER_ID) or {}
     rev = int(got.get("rev") or 0)
     try:
@@ -1014,9 +1184,15 @@ async def pull_settings() -> None:
     except (OSError, ValueError):
         applied = 0
     if rev > applied and isinstance(got.get("settings"), dict):
-        save_settings(got["settings"])
+        s_in = got["settings"]
+        save_settings(s_in)
         REV_FILE.write_text(str(rev))
-        log("settings changed from the Control Room:", ", ".join(f"{k}={v}" for k, v in got["settings"].items()))
+        log("settings changed from the Control Room:", ", ".join(f"{k}={v}" for k, v in s_in.items()))
+        req = s_in.get("check_soulseek")
+        if req and req != _LAST_CHECK_REQ:
+            _LAST_CHECK_REQ = req
+            if SOULSEEK_PROBE_EVENT:
+                SOULSEEK_PROBE_EVENT.set()
 
 
 # ----------------------------------------------------------------------------- better copies
@@ -1029,7 +1205,7 @@ async def upgrader() -> None:
     while not STOP.is_set():
         try:
             st = settings()
-            if POWER[0] != "off" and accepting() and not ACTIVE and st["soulseek"] and shutil.which("sockseek"):
+            if POWER[0] != "off" and accepting() and not ACTIVE and st["soulseek"] and SOULSEEK_STATUS["state"] == "working" and shutil.which("sockseek"):
                 for job in await SUPA.rpc("upgrade_candidates", p_id=WORKER_ID, p_limit=2) or []:
                     if ACTIVE or STOP.is_set():
                         break
@@ -1072,7 +1248,8 @@ async def upgrade_one(job: dict) -> None:
             subprocess.Popen(["termux-media-scan", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         await SUPA.rpc("worker_upgrade_result", p_id=WORKER_ID, p_job=jid, p_result={
             "source": out.get("source", "Soulseek"), "ext": p.suffix.lstrip("."), "size_mb": round(p.stat().st_size / 1048576, 2),
-            "lossless_source": p.suffix.lower() == ".flac", "name": entry["name"], "upgraded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            "lossless_source": p.suffix.lower() == ".flac", "from_lossless": p.suffix.lower() == ".opus", "verified": True,
+            "name": entry["name"], "upgraded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         log("better copy found:", entry["name"])
         event("info", f"Swapped in a better copy of {r.get('track') or job['query']} from Soulseek.")
     else:
@@ -1112,6 +1289,7 @@ def control_status() -> dict:
         "active": [{"id": k, "query": v.get("query"), "for_s": round(time.time() - v.get("started", time.time()))} for k, v in ACTIVE.items()],
         "done": COUNTS["done"], "failed": COUNTS["failed"], "bytes_served": BYTES_SERVED[0],
         "soulseek_account": (HOME / ".config" / "sockseek" / "sockseek.conf").exists(),
+        "soulseek": dict(SOULSEEK_STATUS),
         "music_dir": str(OWNER_DIR), "log": RECENT[-25:],
     }
 
@@ -1162,6 +1340,10 @@ def serve_control():
             elif self.path == "/restart-tunnel" and TUN:
                 TUN.restart()
                 self._send(200, {"ok": True})
+            elif self.path == "/check-soulseek":
+                if SOULSEEK_PROBE_EVENT and LOOP:
+                    LOOP.call_soon_threadsafe(SOULSEEK_PROBE_EVENT.set)
+                self._send(200, {"ok": True, "soulseek": dict(SOULSEEK_STATUS)})
             elif self.path == "/stop":
                 self._send(200, {"ok": True})
                 if LOOP:
@@ -1183,8 +1365,9 @@ async def main() -> None:
     missing = [k for k in ("SUPABASE_URL", "SUPABASE_KEY", "WORKER_EMAIL", "WORKER_PASSWORD", "FILE_SECRET") if not C.get(k)]
     if missing:
         sys.exit(f"Missing config: {', '.join(missing)} (see ~/.config/sherofetch/worker.env)")
-    global LOOP
+    global LOOP, SOULSEEK_PROBE_EVENT
     loop = LOOP = asyncio.get_running_loop()
+    SOULSEEK_PROBE_EVENT = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
             loop.add_signal_handler(sig, STOP.set)
@@ -1204,7 +1387,7 @@ async def main() -> None:
     wake_lock(True)
     apply_settings()
     control = serve_control()
-    tasks = [asyncio.create_task(heartbeat()), asyncio.create_task(upgrader())] + [asyncio.create_task(slot(i)) for i in range(max(CAPACITY, 4))]
+    tasks = [asyncio.create_task(heartbeat()), asyncio.create_task(soulseek_monitor()), asyncio.create_task(upgrader())] + [asyncio.create_task(slot(i)) for i in range(max(CAPACITY, 4))]
     await STOP.wait()
     log("stopping")
     try:
