@@ -45,6 +45,10 @@ export default async function handler(req, res) {
     best = [best, ...again].filter(Boolean).sort((x, y) => y.score - x.score)[0]
   }
   if (!best || best.score < 0.5) return res.status(200).json({ known: false, heard: sung.slice(0, 200) })
-  const artist = [...new Set(best.artist.split(/\s*,\s*/))].join(', ')
+  // Guesses sometimes copy the caption: "Singer, Composer, Film Name, 2026". Drop years and names
+  // already in the title ("Phir Se (From "Film Name")") so the tag is only the people.
+  const inTitle = best.title.toLowerCase()
+  const parts = [...new Set(best.artist.split(/\s*,\s*/))].filter((p) => p && !/^\d{4}$/.test(p) && !inTitle.includes(p.toLowerCase()))
+  const artist = (parts.length ? parts : [best.artist]).join(', ')
   return res.status(200).json({ known: true, artist, title: best.title, confidence: best.score >= 0.75 ? 'high' : 'medium', heard: sung.slice(0, 200) })
 }

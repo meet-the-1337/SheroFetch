@@ -5,7 +5,7 @@
 .route-health { display: grid; gap: var(--space-lg); }
 .route-health h1 { font-size: var(--text-display-s); }
 .hops { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
-.hop { display: grid; gap: var(--space-3xs); min-width: 12rem; padding: var(--space-sm) var(--space-md); border: var(--line-crayon) solid var(--color-ink); border-radius: var(--radius-control); }
+.hop { display: grid; gap: var(--space-3xs); flex: 1 1 10rem; min-width: 0; padding: var(--space-sm) var(--space-md); border: var(--line-crayon) solid var(--color-ink); border-radius: var(--radius-control); }
 .hop b { font-family: var(--font-display); font-weight: 400; font-size: var(--text-xl); }
 .hop span { font-size: var(--text-sm); }
 .hop.is-ok { background: var(--color-seal); color: var(--color-seal-ink); }

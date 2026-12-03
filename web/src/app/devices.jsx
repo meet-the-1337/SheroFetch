@@ -66,7 +66,8 @@ function powerText(m) {
   if (m.asleep) return 'Waking up… (up to 5 minutes if it is on battery, 1 minute if plugged in)'
   if (!m.online) return 'On, but not reachable. It may be shut down or without internet'
   if (m.active) return `On, fetching ${m.active}`
-  return m.accepting ? 'On, waiting for songs' : 'On, paused for low battery'
+  // The machine says why it is not taking songs (switched off on it, battery, Wi-Fi, charging).
+  return m.accepting ? 'On, waiting for songs' : `Paused. ${m.waiting || 'It is not taking songs right now'}`
 }
 
 /** On/off switch for one machine. */

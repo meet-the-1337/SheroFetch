@@ -64,10 +64,12 @@ function SignOut() {
 /* ------------------------------------------------------------------ sign in and join */
 
 function Auth({ onPhoneSongs }) {
-  const [mode, setMode] = useState(location.hash === '#join' ? 'join' : 'signin')
+  // An invite link (/app?invite=CODE) opens the join form with the code already filled in.
+  const invited = new URLSearchParams(location.search).get('invite') || ''
+  const [mode, setMode] = useState(location.hash === '#join' || invited ? 'join' : 'signin')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
-  const [form, setForm] = useState({ username: '', password: '', code: '' })
+  const [form, setForm] = useState({ username: '', password: '', code: invited })
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
 
   async function submit(e) {
@@ -234,14 +236,14 @@ function Shell({ profile }) {
         </div>
       </header>
       <main key={tab} className={`view view--${tab}`}>
-        {tab === 'fetch' && <Fetch profile={profile} jobs={jobs} incoming={incoming} voiceAt={voiceAt} onQueued={() => go('queue')} onSetup={() => go('devices')} />}
+        {tab === 'fetch' && <Fetch profile={profile} jobs={jobs} incoming={incoming} onShareDone={() => setIncoming(null)} voiceAt={voiceAt} onQueued={() => go('queue')} onSetup={() => go('devices')} />}
         {tab === 'devices' && <Devices />}
         {tab === 'queue' && <Queue jobs={jobs} state={state} held={held} />}
         {tab === 'library' && <Library jobs={jobs} state={state} links={links} onPlay={setPlaying} playing={playing} profile={profile} />}
       </main>
       {playing && <Player job={playing} links={links} onClose={() => setPlaying(null)} />}
       {sheet === 'guide' && <Guide onClose={() => setSheet(null)} onTry={(text) => { setIncoming({ text, at: Date.now() }); go('fetch') }} />}
-      {sheet === 'help' && <Help onClose={() => setSheet(null)} onGuide={() => setSheet('guide')} onSignOut={() => { stopReadyNotes(); supabase.auth.signOut() }} />}
+      {sheet === 'help' && <Help onClose={() => setSheet(null)} onGuide={() => setSheet('guide')} controlUrl={profile.role === 'owner' ? siteUrl('/control') : null} onSignOut={() => { stopReadyNotes(); supabase.auth.signOut() }} />}
       <div className="toasts" aria-live="polite">{toasts.map((t) => <p key={t.id} className="toast">{t.text}</p>)}</div>
     </div>
   )
@@ -249,7 +251,7 @@ function Shell({ profile }) {
 
 /* ------------------------------------------------------------------ fetch */
 
-function Fetch({ profile, jobs, incoming, voiceAt, onQueued, onSetup }) {
+function Fetch({ profile, jobs, incoming, onShareDone, voiceAt, onQueued, onSetup }) {
   const devices = useMyDevices()
   const [asked, setAsked] = useState(deviceChoiceMade)
   const mineOnline = devices?.some((d) => d.online)
@@ -269,6 +271,8 @@ function Fetch({ profile, jobs, incoming, voiceAt, onQueued, onSetup }) {
   const isList = isLink && linkKind(q.trim()) === 'playlist'
   const [follow, setFollow] = useState(false)
   const [shared, setShared] = useState(false)
+  // Once a shared link is fetched or dismissed it is forgotten, so it does not come back on the next visit.
+  const dropShare = () => { setShared(false); onShareDone() }
   // Songs already in the library (or on their way), so search results can say so.
   const have = useMemo(() => {
     const m = new Map()
@@ -307,7 +311,7 @@ function Fetch({ profile, jobs, incoming, voiceAt, onQueued, onSetup }) {
     }
     // On the website, ask once (on this tap) whether to say when songs are ready.
     if (!isNative && typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {})
-    setShared(false)
+    dropShare()
     onQueued()
     return true
   }
@@ -397,7 +401,7 @@ function Fetch({ profile, jobs, incoming, voiceAt, onQueued, onSetup }) {
           <p className="muted small">Shero listens to the reel, picks out the sung words and finds the full song. If nobody sings in it, type the name instead; it is at the bottom of the reel, next to the ♫.</p>
           <div className="sharedcard__acts">
             <button className="btn btn--primary" type="button" disabled={busy} onClick={() => queue({ query: q.trim(), url: q.trim() })}>Find the song in this reel</button>
-            <button className="btn btn--ghost" type="button" onClick={() => { setShared(false); setQ(''); setTimeout(() => document.getElementById('appq')?.focus(), 50) }}>I know its name</button>
+            <button className="btn btn--ghost" type="button" onClick={() => { dropShare(); setQ(''); setTimeout(() => document.getElementById('appq')?.focus(), 50) }}>I know its name</button>
           </div>
         </div>
       ) : (
@@ -406,7 +410,7 @@ function Fetch({ profile, jobs, incoming, voiceAt, onQueued, onSetup }) {
           <p className="muted small sharedcard__link">{q.trim()}</p>
           <div className="sharedcard__acts">
             <button className="btn btn--primary" type="button" disabled={busy} onClick={() => queue({ query: q.trim(), url: q.trim() })}>{isList ? 'Fetch every song' : 'Fetch it'}</button>
-            <button className="btn btn--ghost" type="button" onClick={() => { setShared(false); setQ('') }}>Not now</button>
+            <button className="btn btn--ghost" type="button" onClick={() => { dropShare(); setQ('') }}>Not now</button>
           </div>
         </div>
       ))}

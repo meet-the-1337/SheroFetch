@@ -95,7 +95,7 @@ const FAQ = [
   ['What is Shero Wrapped?', 'Your year in songs: top artists, moods and languages. Find it under Library.'],
 ]
 
-export function Help({ onClose, onGuide, onSignOut }) {
+export function Help({ onClose, onGuide, onSignOut, controlUrl }) {
   return (
     <Sheet label="Help" onClose={onClose} wide>
       <div className="sheet__head">
@@ -114,6 +114,7 @@ export function Help({ onClose, onGuide, onSignOut }) {
       <div className="sheet__acts">
         <button className="btn" type="button" onClick={onGuide}>Show the intro again</button>
         {isNative && <button className="btn" type="button" onClick={async () => { if (!(await pinWidget())) alert('Your home screen does not allow this. Long-press the home screen, choose Widgets, and find SheroFetch.') }}>Add the widget</button>}
+        {controlUrl && <a className="btn btn--ghost" href={controlUrl}>Control Room</a>}
         {onSignOut && <button className="btn btn--ghost" type="button" onClick={onSignOut}>Sign out</button>}
       </div>
     </Sheet>

@@ -518,7 +518,22 @@ public class SheroSavePlugin extends Plugin {
         java.util.Set<String> names = new java.util.HashSet<>();
         for (File f : files) names.add(f.getName());
         for (File f : files) {
-            if (f.isDirectory()) { walk(f, items, depth + 1); continue; }
+            String n = f.getName().toLowerCase();
+            // Lyrics and covers are never folders: skip the disk call for them.
+            if (n.endsWith(".lrc") || n.endsWith(".jpg") || n.endsWith(".json") || n.endsWith(".md")) continue;
+            // One disk call gives type, size and date together (three separate calls took
+            // tens of seconds on a library of a few thousand files).
+            long bytes, modified;
+            boolean folder;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    java.nio.file.attribute.BasicFileAttributes a = java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class);
+                    folder = a.isDirectory(); bytes = a.size(); modified = a.lastModifiedTime().toMillis();
+                } catch (Exception e) { continue; }
+            } else {
+                folder = f.isDirectory(); bytes = folder ? 0 : f.length(); modified = folder ? 0 : f.lastModified();
+            }
+            if (folder) { walk(f, items, depth + 1); continue; }
             if (!isAudio(f.getName())) continue;
             JSObject o = new JSObject();
             o.put("path", f.getAbsolutePath());
@@ -527,8 +542,8 @@ public class SheroSavePlugin extends Plugin {
             String lrcName = f.getName().replaceAll("\\.[^.]+$", ".lrc");
             if (names.contains(lrcName)) o.put("lrc", new File(dir, lrcName).getAbsolutePath());
             if (names.contains("cover.jpg")) o.put("cover", new File(dir, "cover.jpg").getAbsolutePath());
-            o.put("bytes", f.length());
-            o.put("modified", f.lastModified());
+            o.put("bytes", bytes);
+            o.put("modified", modified);
             items.put(o);
         }
     }

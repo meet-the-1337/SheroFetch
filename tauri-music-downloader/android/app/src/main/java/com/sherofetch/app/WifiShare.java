@@ -20,7 +20,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -38,6 +40,11 @@ final class WifiShare {
     private final String key;
     private ServerSocket server;
     private volatile boolean running;
+    // The song list, built once in the background when sharing starts: on a big library (thousands
+    // of files) walking the folder takes many seconds, so the page should not do it on every visit.
+    private volatile List<File> listed;
+    private volatile Map<File, Long> sizes = new HashMap<>();
+    private volatile long listedAt;
 
     WifiShare(Context ctx, File root) {
         this.ctx = ctx.getApplicationContext();
@@ -68,6 +75,7 @@ final class WifiShare {
         });
         t.setDaemon(true);
         t.start();
+        new Thread(this::songs).start();
         return "http://" + ip + ":8765/?k=" + key;
     }
 
@@ -132,19 +140,40 @@ final class WifiShare {
         out.flush();
     }
 
-    private List<File> songs() {
+    private synchronized List<File> songs() {
+        if (listed != null && System.currentTimeMillis() - listedAt < 120_000) return listed;
         List<File> list = new ArrayList<>();
-        walk(root, list, 0);
+        Map<File, Long> size = new HashMap<>();
+        walk(root, list, size, 0);
         Collections.sort(list, (a, b) -> a.getPath().compareToIgnoreCase(b.getPath()));
+        sizes = size;
+        listedAt = System.currentTimeMillis();
+        listed = list;
         return list;
     }
 
-    private void walk(File dir, List<File> list, int depth) {
+    private long size(File f) { Long n = sizes.get(f); return n != null ? n : f.length(); }
+
+    /** One stat per file (type and size together) instead of three; much faster on shared storage. */
+    private void walk(File dir, List<File> list, Map<File, Long> size, int depth) {
+        if (depth > 5) return;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            try (java.nio.file.DirectoryStream<java.nio.file.Path> ds = java.nio.file.Files.newDirectoryStream(dir.toPath())) {
+                for (java.nio.file.Path p : ds) {
+                    java.nio.file.attribute.BasicFileAttributes a;
+                    try { a = java.nio.file.Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class); } catch (Exception e) { continue; }
+                    File f = p.toFile();
+                    if (a.isDirectory()) walk(f, list, size, depth + 1);
+                    else if (isShared(f.getName())) { list.add(f); size.put(f, a.size()); }
+                }
+            } catch (Exception ignored) { }
+            return;
+        }
         File[] files = dir.listFiles();
-        if (files == null || depth > 5) return;
+        if (files == null) return;
         for (File f : files) {
-            if (f.isDirectory()) walk(f, list, depth + 1);
-            else if (isShared(f.getName())) list.add(f);
+            if (f.isDirectory()) walk(f, list, size, depth + 1);
+            else if (isShared(f.getName())) { list.add(f); size.put(f, f.length()); }
         }
     }
 
@@ -171,11 +200,11 @@ final class WifiShare {
         StringBuilder rows = new StringBuilder();
         for (File f : list) {
             if (f.getName().toLowerCase(Locale.US).endsWith(".lrc")) continue;
-            total += f.length();
+            total += size(f);
             String r = rel(f);
             rows.append("<li><a href=\"/f/").append(esc(URLEncoder.encode(r, "UTF-8").replace("+", "%20"))).append("?k=").append(key).append("\" download>")
                 .append(esc(f.getName())).append("</a><span>").append(esc(r.contains("/") ? r.substring(0, r.lastIndexOf('/')) : "")).append(", ")
-                .append(String.format(Locale.US, "%.1f MB", f.length() / 1048576.0)).append("</span></li>");
+                .append(String.format(Locale.US, "%.1f MB", size(f) / 1048576.0)).append("</span></li>");
         }
         return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>SheroFetch on your phone</title>"
             + "<style>:root{color-scheme:light dark;--p:#f8f1e4;--i:#2b1f17;--a:#b3261e;--m:#6b5a4c}@media(prefers-color-scheme:dark){:root{--p:#15110e;--i:#f4ecdf;--a:#f29a2e;--m:#b8a998}}"
@@ -227,6 +256,7 @@ final class WifiShare {
             while (left > 0 && (n = in.read(buf, 0, (int) Math.min(buf.length, left))) > 0) { fo.write(buf, 0, n); left -= n; }
         }
         MediaScannerConnection.scanFile(ctx, new String[] { dest.getAbsolutePath() }, null, null);
+        listed = null; // the new song shows on the next page load
         send(out, 200, "text/plain", "ok".getBytes(StandardCharsets.UTF_8));
     }
 
